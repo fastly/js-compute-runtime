@@ -1331,6 +1331,10 @@ bool RequestOrResponse::parse_body(JSContext *cx, JS::HandleObject self, JS::Uni
       return RejectPromiseWithPendingError(cx, result_promise);
     }
 
+    // `JS_NewUCString` expects the backing buffer to be null-terminated at
+    // `chars[length]`. We allocated `dst_len + 1`, so write the terminator now.
+    dst.get()[dst_len] = u'\0';
+
     JS::RootedString text(cx, JS_NewUCString(cx, std::move(dst), dst_len));
     if (!text) {
       return RejectPromiseWithPendingError(cx, result_promise);
