@@ -1300,10 +1300,20 @@ bool RequestOrResponse::parse_body(JSContext *cx, JS::HandleObject self, JS::Uni
     const char *utf8_label = "UTF-8";
     const auto *encoding = jsencoding::encoding_for_label_no_replacement(
         reinterpret_cast<const uint8_t *>(utf8_label), 5);
+    if (!encoding) {
+      // Avoid null dereference in release builds if the encoding lookup fails.
+      JS_ReportOutOfMemory(cx);
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
+
     auto deleter = [](jsencoding::Decoder *dec) { jsencoding::decoder_free(dec); };
     std::unique_ptr<jsencoding::Decoder, decltype(deleter)> decoder(
         jsencoding::encoding_new_decoder_with_bom_removal(encoding), deleter);
-    MOZ_ASSERT(decoder);
+    if (!decoder) {
+      // Avoid null dereference in release builds if decoder creation fails.
+      JS_ReportOutOfMemory(cx);
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
 
     auto src_len = len;
     auto dst_len = jsencoding::decoder_max_utf16_buffer_length(decoder.get(), src_len);
