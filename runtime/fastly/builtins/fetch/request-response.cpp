@@ -1297,6 +1297,24 @@ bool RequestOrResponse::parse_body(JSContext *cx, JS::HandleObject self, JS::Uni
     // Per the Fetch spec, body consumption that produces a string runs UTF-8
     // decode on the bytes, which replaces invalid sequences with U+FFFD rather
     // than failing.
+    //
+    // Short-circuit the empty-body case. `buf` is a null pointer when `len`
+    // is 0, and passing `(null, 0)` to the decoder violates Rust's
+    // `slice::from_raw_parts` precondition (non-null required even for a
+    // zero-length slice). UTF-8 decoding an empty byte sequence yields "".
+    if (len == 0) {
+      JS::RootedString empty(cx, JS_GetEmptyString(cx));
+      if constexpr (result_type == RequestOrResponse::BodyReadResult::Text) {
+        result.setString(empty);
+      } else {
+        MOZ_ASSERT(result_type == RequestOrResponse::BodyReadResult::JSON);
+        if (!JS_ParseJSON(cx, empty, &result)) {
+          return RejectPromiseWithPendingError(cx, result_promise);
+        }
+      }
+      return JS::ResolvePromise(cx, result_promise, result);
+    }
+
     const char *utf8_label = "UTF-8";
     const auto *encoding = jsencoding::encoding_for_label_no_replacement(
         reinterpret_cast<const uint8_t *>(utf8_label), 5);
