@@ -3767,6 +3767,10 @@ enum class CloneTeeSlot : uint8_t {
   ReadAgain = 4, // bool: a branch pulled while a read was in flight.
   Canceled1 = 5, // bool: branch1's consumer canceled.
   Canceled2 = 6, // bool: branch2's consumer canceled.
+  Reason1 = 7,
+  Reason2 = 8,
+  CancelPromise = 9,
+  Stream = 10,
 };
 
 // Element index on each branch source: which branch it backs (1 or 2). Element 0
@@ -3801,6 +3805,14 @@ static bool clone_tee_get_branch(JSContext *cx, JS::HandleObject state, CloneTee
 
 static bool clone_tee_pump(JSContext *cx, JS::HandleObject state);
 
+static bool clone_tee_resolve_cancel(JSContext *cx, JS::HandleObject state, JS::HandleValue value) {
+  JS::RootedObject promise(cx);
+  if (!clone_tee_get_branch(cx, state, CloneTeeSlot::CancelPromise, &promise)) {
+    return false;
+  }
+  return JS::ResolvePromise(cx, promise, value);
+}
+
 static bool clone_tee_read_catch_handler(JSContext *cx, JS::HandleObject state,
                                          JS::HandleValue /*extra*/, JS::CallArgs args) {
   JS::RootedValue error(cx, args.get(0));
@@ -3829,7 +3841,7 @@ static bool clone_tee_read_catch_handler(JSContext *cx, JS::HandleObject state,
     }
     ok = JS::ReadableStreamError(cx, branch2, error) && ok;
   }
-  return ok;
+  return ok && clone_tee_resolve_cancel(cx, state, JS::UndefinedHandleValue);
 }
 
 static bool clone_tee_read_then_handler(JSContext *cx, JS::HandleObject state,
@@ -3871,7 +3883,7 @@ static bool clone_tee_read_then_handler(JSContext *cx, JS::HandleObject state,
     if (!canceled2) {
       ok = JS::ReadableStreamClose(cx, branch2) && ok;
     }
-    return ok;
+    return ok && clone_tee_resolve_cancel(cx, state, JS::UndefinedHandleValue);
   }
 
   // Re-entrant pulls during the enqueues below may set ReadAgain again.
@@ -3963,12 +3975,8 @@ static bool clone_tee_pump(JSContext *cx, JS::HandleObject state) {
   return JS::AddPromiseReactions(cx, read_promise, then_handler, catch_handler);
 }
 
-// Records that this branch's consumer canceled so the read loop stops feeding
-// it (enqueueing into a canceled — and therefore non-readable — branch would
-// assert). The other branch keeps receiving data; when both are canceled no
-// consumer pulls, so the source read loop naturally quiesces.
 static bool clone_tee_cancel_algorithm(JSContext *cx, JS::CallArgs args, JS::HandleObject source,
-                                       JS::HandleObject /*owner*/, JS::HandleValue /*reason*/) {
+                                       JS::HandleObject /*owner*/, JS::HandleValue reason) {
   JS::RootedValue state_val(cx);
   if (!JS_GetElement(cx, source, 0, &state_val)) {
     return false;
@@ -3979,12 +3987,50 @@ static bool clone_tee_cancel_algorithm(JSContext *cx, JS::CallArgs args, JS::Han
   if (!JS_GetElement(cx, source, CLONE_TEE_SOURCE_BRANCH_SLOT, &branch_val)) {
     return false;
   }
-  CloneTeeSlot slot = branch_val.toInt32() == 1 ? CloneTeeSlot::Canceled1 : CloneTeeSlot::Canceled2;
-  if (!clone_tee_set_bool(cx, state, slot, true)) {
+  bool first = branch_val.toInt32() == 1;
+  CloneTeeSlot slot = first ? CloneTeeSlot::Canceled1 : CloneTeeSlot::Canceled2;
+  CloneTeeSlot reason_slot = first ? CloneTeeSlot::Reason1 : CloneTeeSlot::Reason2;
+  if (!clone_tee_set_bool(cx, state, slot, true) ||
+      !JS_SetElement(cx, state, std::to_underlying(reason_slot), reason)) {
     return false;
   }
 
-  args.rval().setUndefined();
+  bool other_canceled = false;
+  if (!clone_tee_get_bool(cx, state, first ? CloneTeeSlot::Canceled2 : CloneTeeSlot::Canceled1,
+                          &other_canceled)) {
+    return false;
+  }
+  if (other_canceled) {
+    JS::RootedValue reason1(cx);
+    JS::RootedValue reason2(cx);
+    if (!JS_GetElement(cx, state, std::to_underlying(CloneTeeSlot::Reason1), &reason1) ||
+        !JS_GetElement(cx, state, std::to_underlying(CloneTeeSlot::Reason2), &reason2)) {
+      return false;
+    }
+    JS::RootedObject reasons(cx, JS::NewArrayObject(cx, 2));
+    if (!reasons || !JS_SetElement(cx, reasons, 0, reason1) ||
+        !JS_SetElement(cx, reasons, 1, reason2)) {
+      return false;
+    }
+    JS::RootedObject stream(cx);
+    if (!clone_tee_get_branch(cx, state, CloneTeeSlot::Stream, &stream)) {
+      return false;
+    }
+    JS::RootedValue composite_reason(cx, JS::ObjectValue(*reasons));
+    JS::RootedObject cancel_result(cx, JS::ReadableStreamCancel(cx, stream, composite_reason));
+    if (!cancel_result) {
+      return false;
+    }
+    JS::RootedValue result(cx, JS::ObjectValue(*cancel_result));
+    if (!clone_tee_resolve_cancel(cx, state, result)) {
+      return false;
+    }
+  }
+  JS::RootedObject promise(cx);
+  if (!clone_tee_get_branch(cx, state, CloneTeeSlot::CancelPromise, &promise)) {
+    return false;
+  }
+  args.rval().setObject(*promise);
   return true;
 }
 
@@ -4009,7 +4055,8 @@ bool clone_body_stream(JSContext *cx, JS::HandleObject stream, JS::MutableHandle
   JS::RootedObject reader(
       cx, JS::ReadableStreamGetReader(cx, stream, JS::ReadableStreamReaderMode::Default));
   JS::RootedObject state(cx, JS_NewPlainObject(cx));
-  if (!reader || !state) {
+  JS::RootedObject cancel_promise(cx, JS::NewPromiseObject(cx, nullptr));
+  if (!reader || !state || !cancel_promise) {
     return false;
   }
   // A Response owner would make us treat the tee branches as host-backed bodies, so instead
@@ -4047,6 +4094,14 @@ bool clone_body_stream(JSContext *cx, JS::HandleObject stream, JS::MutableHandle
   }
   val.setObject(*cloned);
   if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::Branch2), val)) {
+    return false;
+  }
+  val.setObject(*stream);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::Stream), val)) {
+    return false;
+  }
+  val.setObject(*cancel_promise);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::CancelPromise), val)) {
     return false;
   }
   return clone_tee_set_bool(cx, state, CloneTeeSlot::Reading, false) &&
@@ -4140,9 +4195,9 @@ bool Response::clone(JSContext *cx, unsigned argc, JS::Value *vp) {
     }
 
     JS::RootedObject body_owner(cx);
-    if (!stream || (NativeStreamSource::stream_is_body(cx, stream) &&
-                    NativeStreamSource::owner(NativeStreamSource::get_stream_source(cx, stream)) ==
-                        self)) {
+    if (!stream ||
+        (NativeStreamSource::stream_is_body(cx, stream) &&
+         NativeStreamSource::owner(NativeStreamSource::get_stream_source(cx, stream)) == self)) {
       JS::RootedObject owner_instance(cx, JS_NewObjectWithGivenProto(cx, &class_, proto_obj));
       if (!owner_instance) {
         return false;

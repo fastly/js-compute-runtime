@@ -437,7 +437,7 @@ declare interface CacheOverrideInit {
    * Bound the time, in milliseconds, spent waiting for a guest-side HTTP cache lookup to resolve.
    * If the timeout expires while waiting for a collapsed request, the fetch rejects without
    * sending a request to the origin.
-   * 
+   *
    * @version 4.4.0
    */
   lookupTimeout?: number;
@@ -1353,11 +1353,7 @@ declare var FormData: {
  */
 declare type BodyInit = ReadableStream | XMLHttpRequestBodyInit;
 declare type XMLHttpRequestBodyInit =
-  | Blob
-  | BufferSource
-  | FormData
-  | URLSearchParams
-  | string;
+  Blob | BufferSource | FormData | URLSearchParams | string;
 
 /**
  * Body for Fetch HTTP Requests and Responses
@@ -1862,8 +1858,7 @@ interface ReadableStreamDefaultReadValueResult<T> {
  * @group Streams API
  */
 type ReadableStreamDefaultReadResult<T> =
-  | ReadableStreamDefaultReadValueResult<T>
-  | ReadableStreamDefaultReadDoneResult;
+  ReadableStreamDefaultReadValueResult<T> | ReadableStreamDefaultReadDoneResult;
 
 /**
  * @group Streams API
@@ -1929,8 +1924,9 @@ declare var ReadableStreamDefaultController: {
 /**
  * @group Streams API
  */
-interface ReadableStreamDefaultReader<R = any>
-  extends ReadableStreamGenericReader {
+interface ReadableStreamDefaultReader<
+  R = any,
+> extends ReadableStreamGenericReader {
   read(): Promise<ReadableStreamDefaultReadResult<R>>;
   releaseLock(): void;
 }
@@ -2337,14 +2333,37 @@ type BufferSource = ArrayBufferView | ArrayBuffer;
 
 declare class SubtleCrypto {
   constructor();
-  decrypt(algorithm: AlgorithmIdentifier | RsaOaepParams | AesCtrParams | AesCbcParams | AesGcmParams, key: CryptoKey, data: BufferSource): Promise<ArrayBuffer>;
-  deriveBits(algorithm: AlgorithmIdentifier | EcdhKeyDeriveParams | HkdfParams | Pbkdf2Params, baseKey: CryptoKey, length: number): Promise<ArrayBuffer>;
+  decrypt(
+    algorithm:
+      | AlgorithmIdentifier
+      | RsaOaepParams
+      | AesCtrParams
+      | AesCbcParams
+      | AesGcmParams,
+    key: CryptoKey,
+    data: BufferSource,
+  ): Promise<ArrayBuffer>;
+  deriveBits(
+    algorithm:
+      AlgorithmIdentifier | EcdhKeyDeriveParams | HkdfParams | Pbkdf2Params,
+    baseKey: CryptoKey,
+    length: number,
+  ): Promise<ArrayBuffer>;
   // deriveKey(algorithm: AlgorithmIdentifier | EcdhKeyDeriveParams | HkdfParams | Pbkdf2Params, baseKey: CryptoKey, derivedKeyType: AlgorithmIdentifier | AesDerivedKeyParams | HmacImportParams | HkdfParams | Pbkdf2Params, extractable: boolean, keyUsages: KeyUsage[]): Promise<CryptoKey>;
   digest(
     algorithm: AlgorithmIdentifier,
     data: BufferSource,
   ): Promise<ArrayBuffer>;
-  encrypt(algorithm: AlgorithmIdentifier | RsaOaepParams | AesCtrParams | AesCbcParams | AesGcmParams, key: CryptoKey, data: BufferSource): Promise<ArrayBuffer>;
+  encrypt(
+    algorithm:
+      | AlgorithmIdentifier
+      | RsaOaepParams
+      | AesCtrParams
+      | AesCbcParams
+      | AesGcmParams,
+    key: CryptoKey,
+    data: BufferSource,
+  ): Promise<ArrayBuffer>;
   // exportKey(format: "jwk", key: CryptoKey): Promise<JsonWebKey>;
   // exportKey(format: Exclude<KeyFormat, "jwk">, key: CryptoKey): Promise<ArrayBuffer>;
   // generateKey(algorithm: RsaHashedKeyGenParams | EcKeyGenParams, extractable: boolean, keyUsages: ReadonlyArray<KeyUsage>): Promise<CryptoKeyPair>;
