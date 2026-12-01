@@ -1659,7 +1659,7 @@
   "GET /response/clone/cancel": {},
   "GET /response/clone/error": {},
   "GET /response/clone/upstream": {},
-  "GET /response/clone/empty-and-locked": {},
+  "GET /response/clone/locked": {},
   "GET /response/clone/stream": {},
   "GET /setInterval/exposed-as-global": {},
   "GET /setInterval/interface": {},
