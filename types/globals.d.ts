@@ -1595,9 +1595,13 @@ interface Response extends Body {
    * Creates a copy of the current `Response`, including its status, headers,
    * and body.
    *
-   * The copy has its own headers and body stream. The body streams are tee'd,
+   * The copy has its own headers and body stream. The body streams are teed,
    * so each can be consumed independently. If one stream is consumed more
    * slowly than the other, its unread data may be buffered.
+   *
+   * Canceling both streams cancels the underlying stream with an array of
+   * their reasons, in original-then-clone order. A cancellation waits until
+   * the source closes or errors, or both streams are canceled.
    *
    * @throws `TypeError` if the response body has already been used or its
    * stream is locked.
