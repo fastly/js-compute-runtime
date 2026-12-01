@@ -1591,7 +1591,18 @@ interface Response extends Body {
    * Set cacheOverride: new CacheOverride("pass") to ensure a value.
    */
   readonly port: number | undefined;
-  // clone(): Response;
+  /**
+   * Creates a copy of the current `Response`, including its status, headers,
+   * and body.
+   *
+   * The copy has its own headers and body stream. The body streams are tee'd,
+   * so each can be consumed independently. If one stream is consumed more
+   * slowly than the other, its unread data may be buffered.
+   *
+   * @throws `TypeError` if the response body has already been used or its
+   * stream is locked.
+   */
+  clone(): Response;
   /**
    * Controls how framing headers (`Content-Length`, `Transfer-Encoding`) are
    * determined. In "manual" mode, any provided framing headers will be

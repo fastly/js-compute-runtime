@@ -1,0 +1,27 @@
+---
+hide_title: false
+hide_table_of_contents: false
+pagination_next: null
+pagination_prev: null
+---
+# Response.clone()
+
+The **`clone()`** method of the [`Response`](../../../globals/Response/Response.mdx) interface creates a copy of the response.
+
+The copy has its own headers and body stream. The body streams are tee'd, so each can be consumed independently. If one stream is consumed more slowly than the other, its unread data may be buffered.
+
+`clone()` throws a `TypeError` if the response body has already been used or its stream is locked.
+
+## Syntax
+
+```js
+clone()
+```
+
+### Parameters
+
+None.
+
+### Return value
+
+A `Response` object that copies the response `clone()` was called on.
