@@ -1315,9 +1315,9 @@ bool RequestOrResponse::parse_body(JSContext *cx, JS::HandleObject self, JS::Uni
       return JS::ResolvePromise(cx, result_promise, result);
     }
 
-    const char *utf8_label = "UTF-8";
+    constexpr std::string_view utf8_label = "UTF-8";
     const auto *encoding = jsencoding::encoding_for_label_no_replacement(
-        reinterpret_cast<const uint8_t *>(utf8_label), 5);
+        reinterpret_cast<const uint8_t *>(utf8_label.data()), utf8_label.size());
     if (!encoding) {
       // Avoid null dereference in release builds if the encoding lookup fails.
       JS_ReportOutOfMemory(cx);
