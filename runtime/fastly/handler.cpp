@@ -37,7 +37,30 @@ bool install(api::Engine *engine) {
   return true;
 }
 
-bool handle_incoming(host_api::Request req) {
+// Request failures retire the sandbox cleanly; only runtime failures require a nonzero exit.
+enum class RequestOutcome { reuse, retire, fatal };
+
+RequestOutcome retire_request(JS::HandleObject fetch_event,
+                              const char *context = "handling request") {
+  if (JS_IsExceptionPending(ENGINE->cx())) {
+    bool out_of_memory = JS_IsThrowingOutOfMemory(ENGINE->cx());
+    ENGINE->dump_pending_exception(context);
+    if (out_of_memory) {
+      return RequestOutcome::fatal;
+    }
+  }
+  if (!FetchEvent::response_started(fetch_event) &&
+      !FetchEvent::respondWithError(ENGINE->cx(), fetch_event)) {
+    bool out_of_memory = JS_IsThrowingOutOfMemory(ENGINE->cx());
+    ENGINE->dump_pending_exception("sending error response");
+    if (out_of_memory) {
+      return RequestOutcome::fatal;
+    }
+  }
+  return RequestOutcome::retire;
+}
+
+RequestOutcome handle_incoming(host_api::Request req) {
   builtins::web::performance::Performance::timeOrigin.emplace(
       std::chrono::high_resolution_clock::now());
 
@@ -57,11 +80,13 @@ bool handle_incoming(host_api::Request req) {
   }
 
   RootedObject fetch_event(ENGINE->cx(), FetchEvent::create(ENGINE->cx()));
+  if (!fetch_event) {
+    ENGINE->dump_pending_exception("creating FetchEvent");
+    return RequestOutcome::fatal;
+  }
   if (!FetchEvent::init_request(ENGINE->cx(), fetch_event, req.req, req.body)) {
-    ENGINE->dump_pending_exception("initialization of FetchEvent");
     // init_request only touches request-side state, so it's still safe to send a 500 here.
-    FetchEvent::respondWithError(ENGINE->cx(), fetch_event);
-    return false;
+    return retire_request(fetch_event, "initialization of FetchEvent");
   }
 
   if (ENGINE->debug_logging_enabled()) {
@@ -79,33 +104,30 @@ bool handle_incoming(host_api::Request req) {
   bool success = ENGINE->run_event_loop();
 
   if (JS_IsExceptionPending(ENGINE->cx())) {
-    ENGINE->dump_pending_exception("evaluating code");
-    return false;
-  } else if (!success) {
+    return retire_request(fetch_event, "evaluating code");
+  }
+  if (!success) {
     if (ENGINE->has_pending_async_tasks()) {
       fprintf(stderr, "Warning: JS event loop terminated with async tasks pending. "
                       "Use FetchEvent#waitUntil to extend the service's lifetime "
                       "if needed.\n");
-      return false;
     } else {
       fprintf(stderr, "Warning: JS event loop terminated without completing the request.\n");
-      return false;
     }
+    return retire_request(fetch_event);
   }
 
   if (ENGINE->has_pending_async_tasks()) {
-    if (ENGINE->debug_logging_enabled()) {
-      fprintf(stderr, "Warning: JS event loop terminated with async tasks pending. "
-                      "Use FetchEvent#waitUntil to extend the service's lifetime "
-                      "if needed.\n");
-    }
-    return false;
+    fprintf(stderr, "Warning: JS event loop terminated with async tasks pending. "
+                    "Use FetchEvent#waitUntil to extend the service's lifetime "
+                    "if needed.\n");
+    return retire_request(fetch_event);
   }
 
   // Respond with status `500` if no response was ever sent.
   if (!FetchEvent::response_started(fetch_event)) {
-    FetchEvent::respondWithError(ENGINE->cx(), fetch_event);
-    return false;
+    fprintf(stderr, "Warning: request completed without a response.\n");
+    return retire_request(fetch_event);
   }
 
   if (ENGINE->debug_logging_enabled()) {
@@ -116,11 +138,13 @@ bool handle_incoming(host_api::Request req) {
   }
 
   if (!state::Manager::reset_all_request_states(builtins_with_request_state, ENGINE->cx())) {
-    return false;
+    fprintf(stderr, "Error: failed to reset request state.\n");
+    ENGINE->dump_pending_exception("resetting request state");
+    return RequestOutcome::fatal;
   }
   ENGINE->clear_unhandled_promise_rejections();
 
-  return true;
+  return RequestOutcome::reuse;
 }
 
 } // namespace fastly::runtime
@@ -151,11 +175,14 @@ int main(int argc, const char *argv[]) {
   std::size_t requests_handled = 0;
   const auto start_time = std::chrono::high_resolution_clock::now();
   while (true) {
-    bool success = fastly::runtime::handle_incoming(req.unwrap());
+    auto outcome = fastly::runtime::handle_incoming(req.unwrap());
+    if (outcome == fastly::runtime::RequestOutcome::retire) {
+      return 0;
+    }
 
-    if (!success) {
+    if (outcome == fastly::runtime::RequestOutcome::fatal) {
       if (ENGINE->debug_logging_enabled()) {
-        printf("Request handling not successful, exiting process.\n");
+        printf("Fatal runtime failure, exiting process.\n");
         fflush(stdout);
       }
       return 1;
