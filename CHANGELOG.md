@@ -1,9 +1,8 @@
 # Changelog
 
-## [4.4.2](https://github.com/fastly/js-compute-runtime/compare/v4.4.1...v4.4.2) (2026-12-02)
+## 4.4.2 (2026-12-02)
 
-
-### Bug Fixes
+### Fixed
 
 * Error reporting for sandbox teardown ([#1648](https://github.com/fastly/js-compute-runtime/issues/1648)) ([530c2cc](https://github.com/fastly/js-compute-runtime/commit/530c2cc023b913e844a5aeaa8c4e765b29b3d665))
 * **fetch:** convert invalid UTF-8 sequences to U+FFFD ([#1632](https://github.com/fastly/js-compute-runtime/issues/1632)) ([7e87604](https://github.com/fastly/js-compute-runtime/commit/7e876041381dd7e91a6cec1d3c0ee7e6d07439d6))
