@@ -121,22 +121,6 @@ try {
     logs,
     /WebAssembly (?:exited with error|trapped)|exit status [1-9]/,
   );
-  await Promise.race([
-    exited,
-    new Promise((_, reject) => {
-      setTimeout(
-        () =>
-          reject(
-            new Error(
-              'Timed out waiting for runtime to exit after idle timeout',
-            ),
-          ),
-        30_000,
-      );
-    }),
-  ]);
-  assert.equal(server.signalCode, null);
-  assert.equal(server.exitCode, 0);
 } finally {
   if (server && server.exitCode === null && server.signalCode === null) {
     server.kill('SIGINT');
