@@ -51,6 +51,13 @@ declare module 'fastly:runtime' {
    * which can improve performance by avoiding the overhead of initializing a
    * new sandbox for each request.
    *
+   * Request failures, such as invalid request URLs, uncaught JavaScript
+   * exceptions, or response delivery errors, are logged and retire the
+   * sandbox without a nonzero process exit. The runtime sends a 500 response
+   * if no response has started and it is still possible to send one. These
+   * sandboxes are not reused, regardless of the configured limits. Fatal
+   * runtime failures can still cause a nonzero exit or trap.
+   *
    * **Note**: Can only be used during build-time initialization, not when
    * processing requests.
    *

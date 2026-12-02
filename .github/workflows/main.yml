@@ -426,9 +426,9 @@ jobs:
       env:
         FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
 
-    - name: Test Reusable Sandbox Idle Retirement
+    - name: Test Sandbox Retirement
       if: matrix.platform == 'viceroy'
-      run: node integration-tests/js-compute/reusable-sandbox-idle.test.js${{ matrix.profile == 'weval' && ' --aot' || '' }}
+      run: node integration-tests/js-compute/sandbox-retirement.test.js${{ matrix.profile == 'weval' && ' --aot' || '' }}
 
   sdktest-debug:
     concurrency:
@@ -505,6 +505,6 @@ jobs:
       env:
         FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
 
-    - name: Test Reusable Sandbox Idle Retirement
+    - name: Test Sandbox Retirement
       if: matrix.platform == 'viceroy'
-      run: node integration-tests/js-compute/reusable-sandbox-idle.test.js --debug-build
+      run: node integration-tests/js-compute/sandbox-retirement.test.js --debug-build

@@ -757,8 +757,8 @@ bool FetchEvent::init_request(JSContext *cx, JS::HandleObject self, host_api::Ht
     return false;
   }
 
-  jsurl::SpecString spec(reinterpret_cast<uint8_t *>(uri_str.ptr.get()), uri_str.len, uri_str.len);
-  WorkerLocation::url = URL::create(cx, url_instance, spec);
+  JS::RootedValue url_value(cx, JS::StringValue(url));
+  WorkerLocation::url = URL::create(cx, url_instance, url_value);
   if (!WorkerLocation::url) {
     return false;
   }
