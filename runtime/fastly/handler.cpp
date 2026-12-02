@@ -118,9 +118,11 @@ RequestOutcome handle_incoming(host_api::Request req) {
   }
 
   if (ENGINE->has_pending_async_tasks()) {
-    fprintf(stderr, "Warning: JS event loop terminated with async tasks pending. "
-                    "Use FetchEvent#waitUntil to extend the service's lifetime "
-                    "if needed.\n");
+    if (ENGINE->debug_logging_enabled()) {
+      fprintf(stderr, "Warning: JS event loop terminated with async tasks pending. "
+                      "Use FetchEvent#waitUntil to extend the service's lifetime "
+                      "if needed.\n");
+    }
     return retire_request(fetch_event);
   }
 
