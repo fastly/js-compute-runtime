@@ -4,6 +4,7 @@
 #include "../../../StarlingMonkey/builtins/web/form-data/form-data-encoder.h"
 #include "../../../StarlingMonkey/builtins/web/form-data/form-data-parser.h"
 #include "../../../StarlingMonkey/builtins/web/form-data/form-data.h"
+#include "rust-encoding.h"
 
 #include "../../../StarlingMonkey/builtins/web/dom-exception.h"
 #include "../../../StarlingMonkey/builtins/web/fetch/fetch-errors.h"
@@ -1293,7 +1294,76 @@ bool RequestOrResponse::parse_body(JSContext *cx, JS::HandleObject self, JS::Uni
 
     result.setObject(*form_data);
   } else {
-    JS::RootedString text(cx, JS_NewStringCopyUTF8N(cx, JS::UTF8Chars(buf.get(), len)));
+    // Per the Fetch spec, body consumption that produces a string runs UTF-8
+    // decode on the bytes, which replaces invalid sequences with U+FFFD rather
+    // than failing.
+    //
+    // Short-circuit the empty-body case. `buf` is a null pointer when `len`
+    // is 0, and passing `(null, 0)` to the decoder violates Rust's
+    // `slice::from_raw_parts` precondition (non-null required even for a
+    // zero-length slice). UTF-8 decoding an empty byte sequence yields "".
+    if (len == 0) {
+      JS::RootedString empty(cx, JS_GetEmptyString(cx));
+      if constexpr (result_type == RequestOrResponse::BodyReadResult::Text) {
+        result.setString(empty);
+      } else {
+        MOZ_ASSERT(result_type == RequestOrResponse::BodyReadResult::JSON);
+        if (!JS_ParseJSON(cx, empty, &result)) {
+          return RejectPromiseWithPendingError(cx, result_promise);
+        }
+      }
+      return JS::ResolvePromise(cx, result_promise, result);
+    }
+
+    constexpr std::string_view utf8_label = "UTF-8";
+    const auto *encoding = jsencoding::encoding_for_label_no_replacement(
+        reinterpret_cast<const uint8_t *>(utf8_label.data()), utf8_label.size());
+    if (!encoding) {
+      // Avoid null dereference in release builds if the encoding lookup fails.
+      JS_ReportOutOfMemory(cx);
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
+
+    auto deleter = [](jsencoding::Decoder *dec) { jsencoding::decoder_free(dec); };
+    std::unique_ptr<jsencoding::Decoder, decltype(deleter)> decoder(
+        jsencoding::encoding_new_decoder_with_bom_removal(encoding), deleter);
+    if (!decoder) {
+      // Avoid null dereference in release builds if decoder creation fails.
+      JS_ReportOutOfMemory(cx);
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
+
+    auto src_len = len;
+    auto dst_len = jsencoding::decoder_max_utf16_buffer_length(decoder.get(), src_len);
+    // Refuse a size whose byte allocation (`(dst_len + 1) * sizeof(char16_t)`)
+    // would overflow, rather than wrapping to a tiny allocation and overrunning
+    // the buffer during decode.
+    if (dst_len >= SIZE_MAX / sizeof(char16_t)) {
+      JS_ReportOutOfMemory(cx);
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
+    JS::UniqueTwoByteChars dst(static_cast<char16_t *>(js_pod_malloc<char16_t>(dst_len + 1)));
+    if (!dst) {
+      JS_ReportOutOfMemory(cx);
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
+    bool had_replacements = false;
+    auto decode_result = jsencoding::decoder_decode_to_utf16(
+        decoder.get(), reinterpret_cast<const uint8_t *>(buf.get()), &src_len,
+        reinterpret_cast<uint16_t *>(dst.get()), &dst_len, true, &had_replacements);
+    // A full decode with a max-sized output buffer must consume the entire
+    // input. Anything else (OUTPUT_FULL, or any other non-INPUT_EMPTY status)
+    // means dst_len / dst contents are not trustworthy — refuse the body.
+    if (decode_result != jsencoding::INPUT_EMPTY) {
+      JS_ReportErrorUTF8(cx, "Failed to decode body as UTF-8");
+      return RejectPromiseWithPendingError(cx, result_promise);
+    }
+
+    // `JS_NewUCString` expects the backing buffer to be null-terminated at
+    // `chars[length]`. We allocated `dst_len + 1`, so write the terminator now.
+    dst.get()[dst_len] = u'\0';
+
+    JS::RootedString text(cx, JS_NewUCString(cx, std::move(dst), dst_len));
     if (!text) {
       return RejectPromiseWithPendingError(cx, result_promise);
     }
