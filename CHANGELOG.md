@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.4.2 (2026-12-02)
+
+### Fixed
+
+* Error reporting for sandbox teardown ([#1648](https://github.com/fastly/js-compute-runtime/issues/1648)) ([530c2cc](https://github.com/fastly/js-compute-runtime/commit/530c2cc023b913e844a5aeaa8c4e765b29b3d665))
+* **fetch:** convert invalid UTF-8 sequences to U+FFFD ([#1632](https://github.com/fastly/js-compute-runtime/issues/1632)) ([7e87604](https://github.com/fastly/js-compute-runtime/commit/7e876041381dd7e91a6cec1d3c0ee7e6d07439d6))
+* **wasmtime:** embed wasmtime fetcher directly in @fastly/js-compute ([#1631](https://github.com/fastly/js-compute-runtime/issues/1631)) ([a2fe075](https://github.com/fastly/js-compute-runtime/commit/a2fe075a10e35331072ffa590f43d01efb7d9dfa))
+* zero out plaintext from secret store ([#1627](https://github.com/fastly/js-compute-runtime/issues/1627)) ([f27f190](https://github.com/fastly/js-compute-runtime/commit/f27f1906adb6bb94f11d6114e0268d028e0abfa6))
+
 ## 4.4.1 (2026-11-26)
 
 ### Fixed
