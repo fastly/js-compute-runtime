@@ -1652,6 +1652,15 @@
   "GET /response/redirect": {},
   "GET /response/request-body-init": {},
   "GET /response/ip-port-undefined": {},
+  "GET /response/clone": {},
+  "GET /response/clone/send": {
+    "downstream_response": { "status": 201, "body": "hello" }
+  },
+  "GET /response/clone/cancel": {},
+  "GET /response/clone/error": {},
+  "GET /response/clone/upstream": {},
+  "GET /response/clone/locked": {},
+  "GET /response/clone/stream": {},
   "GET /setInterval/exposed-as-global": {},
   "GET /setInterval/interface": {},
   "GET /setInterval/called-as-constructor-function": {},

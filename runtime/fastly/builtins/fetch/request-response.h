@@ -248,6 +248,7 @@ class Response final : public builtins::BuiltinImpl<Response, builtins::Finaliza
   static bool backend_get(JSContext *cx, unsigned argc, JS::Value *vp);
   static bool body_get(JSContext *cx, unsigned argc, JS::Value *vp);
   static bool bodyUsed_get(JSContext *cx, unsigned argc, JS::Value *vp);
+  static bool clone(JSContext *cx, unsigned argc, JS::Value *vp);
 
   static bool ip_get(JSContext *cx, unsigned argc, JS::Value *vp);
   static bool port_get(JSContext *cx, unsigned argc, JS::Value *vp);
@@ -284,6 +285,9 @@ public:
     OverrideCacheWriteOptions,
     CacheBodyTransform,
     MaskedError, // An error that occured, but was masked by a cached stale-if-error response
+    // Clones keep the original Response alive to read version, IP, and port from
+    // its host handle; their own host handle does not contain upstream metadata.
+    MetadataResponse,
     Count,
   };
   static const JSFunctionSpec static_methods[];

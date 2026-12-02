@@ -215,6 +215,12 @@ import { expectError, expectType } from 'tsd';
   expectType<(promise: Promise<any>) => void>(event.waitUntil);
 }
 
+// Response.clone
+{
+  const response = {} as Response;
+  expectType<Response>(response.clone());
+}
+
 // Fetch promise response helpers
 {
   const response = Promise.resolve({} as Response);

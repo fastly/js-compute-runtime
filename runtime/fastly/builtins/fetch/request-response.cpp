@@ -33,6 +33,7 @@
 #include "js/Conversions.h"
 #include "js/JSON.h"
 #include "js/Stream.h"
+#include "js/StructuredClone.h"
 #include "picosha2.h"
 #include <algorithm>
 #include <vector>
@@ -3652,6 +3653,12 @@ bool Response::statusText_get(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+static JSObject *response_metadata_owner(JSObject *response) {
+  auto metadata =
+      JS::GetReservedSlot(response, static_cast<uint32_t>(Response::Slots::MetadataResponse));
+  return metadata.isObject() ? &metadata.toObject() : response;
+}
+
 bool Response::url_get(JSContext *cx, unsigned argc, JS::Value *vp) {
   METHOD_HEADER(0)
 
@@ -3663,7 +3670,7 @@ bool Response::url_get(JSContext *cx, unsigned argc, JS::Value *vp) {
 bool Response::version_get(JSContext *cx, unsigned argc, JS::Value *vp) {
   METHOD_HEADER(0)
 
-  auto res = response_handle(self).get_version();
+  auto res = response_handle(response_metadata_owner(self)).get_version();
   if (res.is_err()) {
     args.rval().setNull();
     return true;
@@ -3723,7 +3730,512 @@ bool Response::backend_get(JSContext *cx, unsigned argc, JS::Value *vp) {
 
 bool Response::bodyUsed_get(JSContext *cx, unsigned argc, JS::Value *vp) {
   METHOD_HEADER(0)
-  args.rval().setBoolean(RequestOrResponse::body_used(self));
+  bool used = RequestOrResponse::body_used(self);
+  JS::RootedObject stream(cx, RequestOrResponse::body_stream(self));
+  if (!used && stream && !JS::ReadableStreamIsDisturbed(cx, stream, &used)) {
+    return false;
+  }
+  args.rval().setBoolean(used);
+  return true;
+}
+
+namespace {
+// --- Response::clone tee ---
+//
+// Implements the WHATWG Streams `ReadableStreamDefaultTee` algorithm with
+// `cloneForBranch2` set to true, as required by the Fetch "clone a body" steps.
+//
+// branch1 (the original response's body) receives each source chunk *unchanged*,
+// preserving object identity — WPT asserts the being-cloned stream yields the
+// same object that was enqueued. branch2 (the clone's body) receives an
+// independent structured clone of each chunk.
+//
+// The clone is taken *eagerly*, in the single read of the shared source reader,
+// before either branch's consumer observes the chunk. This is what keeps the
+// clone correct even if branch1's chunk is read and then mutated in place: the
+// native ReadableStreamTee shares one chunk object between both branches and a
+// lazy clone (taken only when branch2 is later pulled) would copy the
+// already-mutated bytes. Cloning at source-read time mirrors ReadableByteStreamTee
+// and matches browser behaviour.
+
+// Element indices on the shared tee-state object.
+enum class CloneTeeSlot : uint8_t {
+  Reader = 0,    // ReadableStreamDefaultReader on the source body stream.
+  Branch1 = 1,   // Original response's body stream.
+  Branch2 = 2,   // Clone's body stream.
+  Reading = 3,   // bool: a source read is in flight.
+  ReadAgain = 4, // bool: a branch pulled while a read was in flight.
+  Canceled1 = 5, // bool: branch1's consumer canceled.
+  Canceled2 = 6, // bool: branch2's consumer canceled.
+  Reason1 = 7,
+  Reason2 = 8,
+  CancelPromise = 9,
+  Stream = 10,
+};
+
+// Element index on each branch source: which branch it backs (1 or 2). Element 0
+// holds the shared tee-state object.
+static constexpr uint32_t CLONE_TEE_SOURCE_BRANCH_SLOT = 1;
+
+static bool clone_tee_get_bool(JSContext *cx, JS::HandleObject state, CloneTeeSlot slot,
+                               bool *out) {
+  JS::RootedValue v(cx);
+  if (!JS_GetElement(cx, state, std::to_underlying(slot), &v)) {
+    return false;
+  }
+  *out = v.toBoolean();
+  return true;
+}
+
+static bool clone_tee_set_bool(JSContext *cx, JS::HandleObject state, CloneTeeSlot slot,
+                               bool value) {
+  JS::RootedValue v(cx, JS::BooleanValue(value));
+  return JS_SetElement(cx, state, std::to_underlying(slot), v);
+}
+
+static bool clone_tee_get_branch(JSContext *cx, JS::HandleObject state, CloneTeeSlot slot,
+                                 JS::MutableHandleObject out) {
+  JS::RootedValue v(cx);
+  if (!JS_GetElement(cx, state, std::to_underlying(slot), &v)) {
+    return false;
+  }
+  out.set(&v.toObject());
+  return true;
+}
+
+static bool clone_tee_pump(JSContext *cx, JS::HandleObject state);
+
+static bool clone_tee_resolve_cancel(JSContext *cx, JS::HandleObject state, JS::HandleValue value) {
+  JS::RootedObject promise(cx);
+  if (!clone_tee_get_branch(cx, state, CloneTeeSlot::CancelPromise, &promise)) {
+    return false;
+  }
+  return JS::ResolvePromise(cx, promise, value);
+}
+
+static bool clone_tee_read_catch_handler(JSContext *cx, JS::HandleObject state,
+                                         JS::HandleValue /*extra*/, JS::CallArgs args) {
+  JS::RootedValue error(cx, args.get(0));
+  bool canceled1 = false;
+  bool canceled2 = false;
+  if (!clone_tee_get_bool(cx, state, CloneTeeSlot::Canceled1, &canceled1) ||
+      !clone_tee_get_bool(cx, state, CloneTeeSlot::Canceled2, &canceled2)) {
+    return false;
+  }
+  if (!clone_tee_set_bool(cx, state, CloneTeeSlot::Reading, false)) {
+    return false;
+  }
+
+  bool ok = true;
+  if (!canceled1) {
+    JS::RootedObject branch1(cx);
+    if (!clone_tee_get_branch(cx, state, CloneTeeSlot::Branch1, &branch1)) {
+      return false;
+    }
+    ok = JS::ReadableStreamError(cx, branch1, error) && ok;
+  }
+  if (!canceled2) {
+    JS::RootedObject branch2(cx);
+    if (!clone_tee_get_branch(cx, state, CloneTeeSlot::Branch2, &branch2)) {
+      return false;
+    }
+    ok = JS::ReadableStreamError(cx, branch2, error) && ok;
+  }
+  return ok && clone_tee_resolve_cancel(cx, state, JS::UndefinedHandleValue);
+}
+
+static bool clone_tee_read_then_handler(JSContext *cx, JS::HandleObject state,
+                                        JS::HandleValue /*extra*/, JS::CallArgs args) {
+  JS::RootedObject result_obj(cx, &args[0].toObject());
+  JS::RootedValue done_val(cx);
+  JS::RootedValue chunk(cx);
+  if (!JS_GetProperty(cx, result_obj, "done", &done_val)) {
+    return false;
+  }
+  if (!JS_GetProperty(cx, result_obj, "value", &chunk)) {
+    return false;
+  }
+
+  bool canceled1 = false;
+  bool canceled2 = false;
+  if (!clone_tee_get_bool(cx, state, CloneTeeSlot::Canceled1, &canceled1) ||
+      !clone_tee_get_bool(cx, state, CloneTeeSlot::Canceled2, &canceled2)) {
+    return false;
+  }
+
+  JS::RootedObject branch1(cx);
+  JS::RootedObject branch2(cx);
+  if (!canceled1 && !clone_tee_get_branch(cx, state, CloneTeeSlot::Branch1, &branch1)) {
+    return false;
+  }
+  if (!canceled2 && !clone_tee_get_branch(cx, state, CloneTeeSlot::Branch2, &branch2)) {
+    return false;
+  }
+
+  if (done_val.toBoolean()) {
+    if (!clone_tee_set_bool(cx, state, CloneTeeSlot::Reading, false)) {
+      return false;
+    }
+    bool ok = true;
+    if (!canceled1) {
+      ok = JS::ReadableStreamClose(cx, branch1) && ok;
+    }
+    if (!canceled2) {
+      ok = JS::ReadableStreamClose(cx, branch2) && ok;
+    }
+    return ok && clone_tee_resolve_cancel(cx, state, JS::UndefinedHandleValue);
+  }
+
+  // Re-entrant pulls during the enqueues below may set ReadAgain again.
+  if (!clone_tee_set_bool(cx, state, CloneTeeSlot::ReadAgain, false)) {
+    return false;
+  }
+
+  // branch1 receives the original chunk unchanged (preserves object identity).
+  if (!canceled1 && !JS::ReadableStreamEnqueue(cx, branch1, chunk)) {
+    return false;
+  }
+
+  // branch2 receives an independent structured clone, copied now — before any
+  // consumer can mutate the shared chunk.
+  if (!canceled2) {
+    JSAutoStructuredCloneBuffer clone_buf(JS::StructuredCloneScope::SameProcess, nullptr, nullptr);
+    JS::CloneDataPolicy policy;
+    if (!clone_buf.write(cx, chunk, JS::UndefinedHandleValue, policy)) {
+      JS::RootedValue exn(cx);
+      if (JS_GetPendingException(cx, &exn)) {
+        JS_ClearPendingException(cx);
+      }
+      return JS::ReadableStreamError(cx, branch2, exn);
+    }
+    JS::RootedValue cloned_chunk(cx);
+    if (!clone_buf.read(cx, &cloned_chunk)) {
+      JS::RootedValue exn(cx);
+      if (JS_GetPendingException(cx, &exn)) {
+        JS_ClearPendingException(cx);
+      }
+      return JS::ReadableStreamError(cx, branch2, exn);
+    }
+    if (!JS::ReadableStreamEnqueue(cx, branch2, cloned_chunk)) {
+      return false;
+    }
+  }
+
+  if (!clone_tee_set_bool(cx, state, CloneTeeSlot::Reading, false)) {
+    return false;
+  }
+
+  bool read_again = false;
+  if (!clone_tee_get_bool(cx, state, CloneTeeSlot::ReadAgain, &read_again)) {
+    return false;
+  }
+  if (read_again) {
+    return clone_tee_pump(cx, state);
+  }
+  return true;
+}
+
+// Read one chunk from the shared source reader and distribute it to both branches.
+// Guarded by the Reading flag so concurrent pulls from the two branches never
+// issue overlapping reads on the single source reader.
+static bool clone_tee_pump(JSContext *cx, JS::HandleObject state) {
+  bool reading = false;
+  if (!clone_tee_get_bool(cx, state, CloneTeeSlot::Reading, &reading)) {
+    return false;
+  }
+  if (reading) {
+    return clone_tee_set_bool(cx, state, CloneTeeSlot::ReadAgain, true);
+  }
+  if (!clone_tee_set_bool(cx, state, CloneTeeSlot::Reading, true)) {
+    return false;
+  }
+
+  JS::RootedObject reader(cx);
+  if (!clone_tee_get_branch(cx, state, CloneTeeSlot::Reader, &reader)) {
+    return false;
+  }
+
+  JS::RootedObject read_promise(cx, JS::ReadableStreamDefaultReaderRead(cx, reader));
+  if (!read_promise) {
+    return false;
+  }
+
+  JS::RootedValue no_extra(cx, JS::UndefinedValue());
+  JS::RootedObject then_handler(
+      cx, create_internal_method<clone_tee_read_then_handler>(cx, state, no_extra));
+  if (!then_handler) {
+    return false;
+  }
+  JS::RootedObject catch_handler(
+      cx, create_internal_method<clone_tee_read_catch_handler>(cx, state, no_extra));
+  if (!catch_handler) {
+    return false;
+  }
+
+  return JS::AddPromiseReactions(cx, read_promise, then_handler, catch_handler);
+}
+
+static bool clone_tee_cancel_algorithm(JSContext *cx, JS::CallArgs args, JS::HandleObject source,
+                                       JS::HandleObject /*owner*/, JS::HandleValue reason) {
+  JS::RootedValue state_val(cx);
+  if (!JS_GetElement(cx, source, 0, &state_val)) {
+    return false;
+  }
+  JS::RootedObject state(cx, &state_val.toObject());
+
+  JS::RootedValue branch_val(cx);
+  if (!JS_GetElement(cx, source, CLONE_TEE_SOURCE_BRANCH_SLOT, &branch_val)) {
+    return false;
+  }
+  bool first = branch_val.toInt32() == 1;
+  CloneTeeSlot slot = first ? CloneTeeSlot::Canceled1 : CloneTeeSlot::Canceled2;
+  CloneTeeSlot reason_slot = first ? CloneTeeSlot::Reason1 : CloneTeeSlot::Reason2;
+  if (!clone_tee_set_bool(cx, state, slot, true) ||
+      !JS_SetElement(cx, state, std::to_underlying(reason_slot), reason)) {
+    return false;
+  }
+
+  bool other_canceled = false;
+  if (!clone_tee_get_bool(cx, state, first ? CloneTeeSlot::Canceled2 : CloneTeeSlot::Canceled1,
+                          &other_canceled)) {
+    return false;
+  }
+  if (other_canceled) {
+    JS::RootedValue reason1(cx);
+    JS::RootedValue reason2(cx);
+    if (!JS_GetElement(cx, state, std::to_underlying(CloneTeeSlot::Reason1), &reason1) ||
+        !JS_GetElement(cx, state, std::to_underlying(CloneTeeSlot::Reason2), &reason2)) {
+      return false;
+    }
+    JS::RootedObject reasons(cx, JS::NewArrayObject(cx, 2));
+    if (!reasons || !JS_SetElement(cx, reasons, 0, reason1) ||
+        !JS_SetElement(cx, reasons, 1, reason2)) {
+      return false;
+    }
+    JS::RootedObject stream(cx);
+    if (!clone_tee_get_branch(cx, state, CloneTeeSlot::Stream, &stream)) {
+      return false;
+    }
+    JS::RootedValue composite_reason(cx, JS::ObjectValue(*reasons));
+    JS::RootedObject cancel_result(cx, JS::ReadableStreamCancel(cx, stream, composite_reason));
+    if (!cancel_result) {
+      return false;
+    }
+    JS::RootedValue result(cx, JS::ObjectValue(*cancel_result));
+    if (!clone_tee_resolve_cancel(cx, state, result)) {
+      return false;
+    }
+  }
+  JS::RootedObject promise(cx);
+  if (!clone_tee_get_branch(cx, state, CloneTeeSlot::CancelPromise, &promise)) {
+    return false;
+  }
+  args.rval().setObject(*promise);
+  return true;
+}
+
+// Pull algorithm shared by both branch sources: each branch's controller invokes
+// it on demand, and it drives a single read of the shared source reader.
+static bool clone_tee_pull_algorithm(JSContext *cx, JS::CallArgs args, JS::HandleObject source,
+                                     JS::HandleObject /*owner*/, JS::HandleObject /*controller*/) {
+  JS::RootedValue state_val(cx);
+  if (!JS_GetElement(cx, source, 0, &state_val)) {
+    return false;
+  }
+  JS::RootedObject state(cx, &state_val.toObject());
+  if (!clone_tee_pump(cx, state)) {
+    return false;
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
+bool clone_body_stream(JSContext *cx, JS::HandleObject stream, JS::MutableHandleObject original,
+                       JS::MutableHandleObject cloned) {
+  JS::RootedObject reader(
+      cx, JS::ReadableStreamGetReader(cx, stream, JS::ReadableStreamReaderMode::Default));
+  JS::RootedObject state(cx, JS_NewPlainObject(cx));
+  JS::RootedObject cancel_promise(cx, JS::NewPromiseObject(cx, nullptr));
+  if (!reader || !state || !cancel_promise) {
+    return false;
+  }
+  // A Response owner would make us treat the tee branches as host-backed bodies, so instead
+  // we use the tee state as the owner.
+  JS::RootedObject first_source(cx, NativeStreamSource::create(cx, state, JS::UndefinedHandleValue,
+                                                               clone_tee_pull_algorithm,
+                                                               clone_tee_cancel_algorithm));
+  JS::RootedObject second_source(cx, NativeStreamSource::create(cx, state, JS::UndefinedHandleValue,
+                                                                clone_tee_pull_algorithm,
+                                                                clone_tee_cancel_algorithm));
+  if (!first_source || !second_source) {
+    return false;
+  }
+  original.set(NativeStreamSource::stream(first_source));
+  cloned.set(NativeStreamSource::stream(second_source));
+  JS::RootedValue val(cx, JS::ObjectValue(*state));
+  if (!JS_SetElement(cx, first_source, 0, val) || !JS_SetElement(cx, second_source, 0, val)) {
+    return false;
+  }
+  val.setInt32(1);
+  if (!JS_SetElement(cx, first_source, CLONE_TEE_SOURCE_BRANCH_SLOT, val)) {
+    return false;
+  }
+  val.setInt32(2);
+  if (!JS_SetElement(cx, second_source, CLONE_TEE_SOURCE_BRANCH_SLOT, val)) {
+    return false;
+  }
+  val.setObject(*reader);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::Reader), val)) {
+    return false;
+  }
+  val.setObject(*original);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::Branch1), val)) {
+    return false;
+  }
+  val.setObject(*cloned);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::Branch2), val)) {
+    return false;
+  }
+  val.setObject(*stream);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::Stream), val)) {
+    return false;
+  }
+  val.setObject(*cancel_promise);
+  if (!JS_SetElement(cx, state, std::to_underlying(CloneTeeSlot::CancelPromise), val)) {
+    return false;
+  }
+  return clone_tee_set_bool(cx, state, CloneTeeSlot::Reading, false) &&
+         clone_tee_set_bool(cx, state, CloneTeeSlot::ReadAgain, false) &&
+         clone_tee_set_bool(cx, state, CloneTeeSlot::Canceled1, false) &&
+         clone_tee_set_bool(cx, state, CloneTeeSlot::Canceled2, false);
+}
+} // namespace
+
+bool Response::clone(JSContext *cx, unsigned argc, JS::Value *vp) {
+  METHOD_HEADER(0)
+
+  JS::RootedObject stream(cx, RequestOrResponse::body_stream(self));
+  if (RequestOrResponse::body_used(self) ||
+      (stream && RequestOrResponse::body_unusable(cx, stream))) {
+    return api::throw_error(cx, FetchErrors::BodyStreamUnusable);
+  }
+
+  auto response_result = host_api::HttpResp::make();
+  if (auto *err = response_result.to_err()) {
+    HANDLE_ERROR(cx, *err);
+    return false;
+  }
+  auto body_result = host_api::HttpBody::make();
+  if (auto *err = body_result.to_err()) {
+    HANDLE_ERROR(cx, *err);
+    return false;
+  }
+  auto response_handle = response_result.unwrap();
+  auto status_result = response_handle.set_status(status(self));
+  if (auto *err = status_result.to_err()) {
+    HANDLE_ERROR(cx, *err);
+    return false;
+  }
+
+  JS::RootedObject instance(cx, JS_NewObjectWithGivenProto(cx, &class_, proto_obj));
+  if (!instance) {
+    return false;
+  }
+  JS::RootedObject cloned(cx, create(cx, instance, response_handle, body_result.unwrap(), false,
+                                     nullptr, nullptr, nullptr));
+  if (!cloned) {
+    return false;
+  }
+  for (auto slot : {Slots::Status, Slots::StatusMessage, Slots::URL, Slots::Redirected,
+                    Slots::Backend, Slots::ManualFramingHeaders, Slots::IsUpstream}) {
+    JS::SetReservedSlot(cloned, static_cast<uint32_t>(slot),
+                        JS::GetReservedSlot(self, static_cast<uint32_t>(slot)));
+  }
+  JS::SetReservedSlot(cloned, static_cast<uint32_t>(Slots::MetadataResponse),
+                      JS::ObjectValue(*response_metadata_owner(self)));
+  JS::RootedValue manual_framing(
+      cx, JS::GetReservedSlot(self, static_cast<uint32_t>(Slots::ManualFramingHeaders)));
+  if (JS::ToBoolean(manual_framing)) {
+    auto result =
+        response_handle.set_framing_headers_mode(host_api::FramingHeadersMode::ManuallyFromHeaders);
+    if (auto *err = result.to_err()) {
+      HANDLE_ERROR(cx, *err);
+      return false;
+    }
+  }
+
+  JS::RootedObject headers(cx, Response::headers(cx, self));
+  if (!headers) {
+    return false;
+  }
+  JS::RootedObject cloned_headers(cx, Headers::create(cx, Headers::guard(headers)));
+  if (!cloned_headers) {
+    return false;
+  }
+  auto *original_entries = Headers::get_list(cx, headers);
+  if (!original_entries) {
+    return false;
+  }
+  auto *cloned_entries = Headers::get_list(cx, cloned_headers);
+  if (!cloned_entries) {
+    return false;
+  }
+  for (const auto &[name, value] : *original_entries) {
+    cloned_entries->emplace_back(host_api::HostString(std::string_view(name.begin(), name.len)),
+                                 host_api::HostString(std::string_view(value.begin(), value.len)));
+  }
+  JS::SetReservedSlot(cloned, static_cast<uint32_t>(Slots::Headers),
+                      JS::ObjectValue(*cloned_headers));
+
+  if (RequestOrResponse::has_body(self)) {
+    auto replacement_result = host_api::HttpBody::make();
+    if (auto *err = replacement_result.to_err()) {
+      HANDLE_ERROR(cx, *err);
+      return false;
+    }
+
+    JS::RootedObject body_owner(cx);
+    if (!stream ||
+        (NativeStreamSource::stream_is_body(cx, stream) &&
+         NativeStreamSource::owner(NativeStreamSource::get_stream_source(cx, stream)) == self)) {
+      JS::RootedObject owner_instance(cx, JS_NewObjectWithGivenProto(cx, &class_, proto_obj));
+      if (!owner_instance) {
+        return false;
+      }
+      body_owner = create(cx, owner_instance, response_handle, RequestOrResponse::body_handle(self),
+                          false, nullptr, nullptr, nullptr);
+      if (!body_owner) {
+        return false;
+      }
+      JS::SetReservedSlot(body_owner, static_cast<uint32_t>(Slots::HasBody), JS::TrueValue());
+      if (!stream) {
+        stream = RequestOrResponse::create_body_stream(cx, body_owner);
+        if (!stream) {
+          return false;
+        }
+      }
+    }
+
+    JS::RootedObject original_branch(cx);
+    JS::RootedObject cloned_branch(cx);
+    if (!clone_body_stream(cx, stream, &original_branch, &cloned_branch)) {
+      return false;
+    }
+    if (body_owner && RequestOrResponse::body_stream(self)) {
+      JS::RootedObject source(cx, NativeStreamSource::get_stream_source(cx, stream));
+      JS::SetReservedSlot(source, static_cast<uint32_t>(NativeStreamSource::Slots::Owner),
+                          JS::ObjectValue(*body_owner));
+    }
+    JS::SetReservedSlot(self, static_cast<uint32_t>(Slots::Body),
+                        JS::Int32Value(replacement_result.unwrap().handle));
+    JS::SetReservedSlot(self, static_cast<uint32_t>(Slots::BodyStream),
+                        JS::ObjectValue(*original_branch));
+    JS::SetReservedSlot(cloned, static_cast<uint32_t>(Slots::BodyStream),
+                        JS::ObjectValue(*cloned_branch));
+    JS::SetReservedSlot(cloned, static_cast<uint32_t>(Slots::HasBody), JS::TrueValue());
+  }
+
+  args.rval().setObject(*cloned);
   return true;
 }
 
@@ -3736,7 +4248,7 @@ bool Response::ip_get(JSContext *cx, unsigned argc, JS::Value *vp) {
     return true;
   }
 
-  auto handle = response_handle(self);
+  auto handle = response_handle(response_metadata_owner(self));
   auto res = handle.get_ip();
   if (res.is_err()) {
     args.rval().setUndefined();
@@ -3767,7 +4279,7 @@ bool Response::port_get(JSContext *cx, unsigned argc, JS::Value *vp) {
     return true;
   }
 
-  auto handle = response_handle(self);
+  auto handle = response_handle(response_metadata_owner(self));
   auto res = handle.get_port();
   if (res.is_err()) {
     args.rval().setUndefined();
@@ -4081,6 +4593,7 @@ const JSFunctionSpec Response::methods[] = {
     JS_FN("formData", bodyAll<RequestOrResponse::BodyReadResult::FormData>, 0, JSPROP_ENUMERATE),
     JS_FN("json", bodyAll<RequestOrResponse::BodyReadResult::JSON>, 0, JSPROP_ENUMERATE),
     JS_FN("text", bodyAll<RequestOrResponse::BodyReadResult::Text>, 0, JSPROP_ENUMERATE),
+    JS_FN("clone", clone, 0, JSPROP_ENUMERATE),
     JS_FN("setManualFramingHeaders", Response::setManualFramingHeaders, 1, JSPROP_ENUMERATE),
     JS_FN("staleIfErrorAvailable", staleIfErrorAvailable, 0, JSPROP_ENUMERATE),
     JS_FS_END,
