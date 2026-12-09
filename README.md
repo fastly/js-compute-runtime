@@ -99,6 +99,8 @@ If an option is defined in both the command line and the configuration file, the
 | `debugBuild`                                  | `--debug-build`                                      | `boolean`                   | Use debug build of the SDK runtime                                                                                                                        |
 | `engineWasm`                                  | `--engine-wasm`                                      | `string` (path)             | Specify a custom Wasm engine (advanced)                                                                                                                   |
 | `wevalBin`                                    | `--weval-bin`                                        | `string` (path)             | Specify a custom weval binary (advanced)                                                                                                                  |
+| `enableNightmonkey`                           | `--enable-nightmonkey`                               | `boolean`                   | [Experimental] Use NightMonkey instead of weval for AOT compilation. Requires a NightMonkey-enabled engine (`fastly-nightmonkey.wasm`) and the matching NightMonkey compiler binary. Cannot be combined with `--disable-aot`. |
+| `nightmonkeyBin`                              | `--nightmonkey-bin`                                  | `string` (path)             | Specify a custom NightMonkey compiler binary (advanced; only used with `--enable-nightmonkey`)                                                            |
 | `env`                                         | `--env`                                              | `string \| object \| array` | Set environment variables, possibly inheriting from the current environment. Multiple variables can be comma-separated (e.g., --env ENV_VAR,OVERRIDE=val) |
 
 NOTE: The `env` field is additive. Values defined on the command-line values append to, rather than replace, the values defined in any configuration file.
@@ -144,6 +146,15 @@ js-compute-runtime --enable-aot --enable-stack-traces --env=LOG_LEVEL=debug ./sr
   }
 }
 ```
+
+### Using `--enable-nightmonkey` with a local NightMonkey binary
+
+`@fastly/js-compute` ships with a postinstall step that downloads a prebuilt NightMonkey compiler binary from the matching GitHub Release. If you need to test against a locally-built binary instead (for example, after running `runtime/fastly/build-release-nightmonkey.sh` in a clone of this repo), there are two ways to wire one in:
+
+1. **In-tree work**: run `./runtime/fastly/build-release-nightmonkey.sh` from your checkout. The resolver finds the resulting `fastly-nightmonkey` at the repo root automatically, before checking the installed-via-postinstall path.
+2. **Testing the installed package flow with a local binary**: from inside your installed `@fastly/js-compute` tree, run `npm run install-nightmonkey:local [path]`. With no path argument it uses the repo-root `fastly-nightmonkey[.exe]`; otherwise it copies from the given path. You can also set `NIGHTMONKEY_BIN_SRC=/path/to/binary` before `npm install` and the postinstall step will copy from there instead of downloading.
+
+Set `FASTLY_SKIP_NIGHTMONKEY_INSTALL=1` to skip the download entirely (useful in CI where `--enable-nightmonkey` is not used).
 
 ### API documentation
 

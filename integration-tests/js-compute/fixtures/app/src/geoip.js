@@ -68,7 +68,7 @@ routes.set(
         new fastly.getGeolocationForIpAddress('1.2.3.4');
       },
       TypeError,
-      `fastly.getGeolocationForIpAddress is not a constructor`,
+      /\bgetGeolocationForIpAddress\b[\s\S]*is not a constructor/,
     );
   },
 );
