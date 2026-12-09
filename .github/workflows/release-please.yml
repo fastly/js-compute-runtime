@@ -90,7 +90,7 @@ jobs:
     if: ${{ needs.release.outputs.releases_created }}
     strategy:
       matrix:
-        profile: [debug, release, weval]
+        profile: [debug, release, weval, nightmonkey]
     steps:
     - uses: actions/checkout@v3
       with:
@@ -121,20 +121,98 @@ jobs:
     - name: Build
       if: ${{ matrix.profile == 'weval' }}
       run: npm run build:weval
+    - name: Build
+      if: ${{ matrix.profile == 'nightmonkey' }}
+      run: ./runtime/fastly/build-release-nightmonkey.sh
     - uses: actions/upload-artifact@v4
       with:
         if-no-files-found: error
         name: fastly-${{ matrix.profile }}
-        path: fastly${{ matrix.profile == 'debug' && '.debug.wasm' || (matrix.profile == 'weval' && '-weval.wasm' || '.wasm') }}
+        path: fastly${{ matrix.profile == 'debug' && '.debug.wasm' || (matrix.profile == 'weval' && '-weval.wasm' || (matrix.profile == 'nightmonkey' && '-nightmonkey.wasm' || '.wasm')) }}
     - uses: actions/upload-artifact@v4
       if: ${{ matrix.profile == 'weval' }}
       with:
         name: fastly-${{ matrix.profile }}-ic-cache
         path: fastly-ics.wevalcache
+    # The NightMonkey engine job is the only profile that builds SpiderMonkey
+    # with the `enable-external-compiler-hooks` mozconfig option (gated on
+    # `NIGHTMONKEY=ON` in StarlingMonkey's spidermonkey.cmake). That flag
+    # exports SM's private headers and build-config JSON, which the
+    # NightMonkey C++ runtime links against. The runtime's headers contain
+    # static_asserts on SM struct layouts (offsets, field order), so it
+    # won't compile if SM's layouts don't match the NightMonkey pin. That
+    # makes this job the enforcement point for engine/runtime layout
+    # compatibility: if it builds, fastly-nightmonkey.wasm is a known-good
+    # NightMonkey-compatible engine. The job also produces the linux-x64
+    # nightmonkey host binary as a byproduct of the Rust build that
+    # `NIGHTMONKEY=ON` triggers.
+    #
+    # Opcodes.h gets uploaded from here so the per-platform compiler-only
+    # jobs can run gen_opcodes.py against it. That check verifies the SM
+    # bytecode table matches what the Rust compiler's `features ff147`
+    # expects. It does not check layouts or ABI, which are only verified
+    # implicitly: all per-platform compilers use the same NightMonkey pin
+    # and feature flag as this engine job, so if this job built, their
+    # layout assumptions are correct by construction. The opcode check is
+    # belt to the engine build's suspenders, catching the CI
+    # misconfiguration case where someone swaps an Opcodes.h from a
+    # different SM. Every profile's SM clone contains Opcodes.h (at
+    # deps/spidermonkey-source/js/src/vm/), but sourcing it from this job
+    # locks it to the engine we actually ship.
+    - name: Upload nightmonkey Opcodes.h
+      if: ${{ matrix.profile == 'nightmonkey' }}
+      uses: actions/upload-artifact@v4
+      with:
+        if-no-files-found: error
+        name: nightmonkey-opcodes-h
+        path: runtime/fastly/deps/spidermonkey-source/js/src/vm/Opcodes.h
+    - name: Upload nightmonkey linux-x64 binary
+      if: ${{ matrix.profile == 'nightmonkey' }}
+      uses: actions/upload-artifact@v4
+      with:
+        if-no-files-found: error
+        name: nightmonkey-bin-linux-x64
+        path: fastly-nightmonkey
+
+  build-nightmonkey-compiler:
+    name: Build NightMonkey compiler (${{ matrix.target.os }}-${{ matrix.target.arch }})
+    needs: [release, build]
+    if: ${{ needs.release.outputs.releases_created }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, ext: '' }
+          - { os: darwin, arch: arm64, runner: macos-latest, ext: '' }
+          - { os: win32, arch: x64, runner: windows-latest, ext: '.exe' }
+    runs-on: ${{ matrix.target.runner }}
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          submodules: true
+      - name: Install Rust 1.97.1
+        run: rustup toolchain install 1.97.1 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Download Opcodes.h
+        uses: actions/download-artifact@v4
+        with:
+          name: nightmonkey-opcodes-h
+          path: opcodes
+      - name: Build NightMonkey compiler
+        shell: bash
+        run: ./runtime/fastly/build-nightmonkey-compiler.sh opcodes/Opcodes.h fastly-nightmonkey${{ matrix.target.ext }}
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: nightmonkey-bin-${{ matrix.target.os }}-${{ matrix.target.arch }}
+          path: fastly-nightmonkey${{ matrix.target.ext }}
 
   publish:
     runs-on: ubuntu-latest
-    needs: [release, build]
+    needs: [release, build, build-nightmonkey-compiler]
     if: ${{ needs.release.outputs.releases_created }}
     steps:
       - uses: actions/checkout@v3
@@ -186,11 +264,44 @@ jobs:
         with:
           name: fastly-weval-ic-cache
 
+      - name: Download Engine NightMonkey
+        uses: actions/download-artifact@v4
+        with:
+          name: fastly-nightmonkey
+
+      - name: Download NightMonkey binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: nightmonkey-bin-*
+
+      # Drop each platform's nightmonkey binary into its subpackage's bin/.
+      - name: Assemble NightMonkey subpackages
+        run: |
+          set -euo pipefail
+          npm run sync-nightmonkey-versions
+          for plat in linux-x64 linux-arm64 darwin-arm64; do
+            mkdir -p "packages/js-compute-nightmonkey-$plat/bin"
+            cp "artifacts/nightmonkey-bin-$plat/fastly-nightmonkey" \
+               "packages/js-compute-nightmonkey-$plat/bin/nightmonkey"
+            chmod +x "packages/js-compute-nightmonkey-$plat/bin/nightmonkey"
+          done
+          mkdir -p packages/js-compute-nightmonkey-win32-x64/bin
+          cp artifacts/nightmonkey-bin-win32-x64/fastly-nightmonkey.exe \
+             packages/js-compute-nightmonkey-win32-x64/bin/nightmonkey.exe
+
       - name: Build CLI
         run: npm run build:cli
 
+      - name: npmjs publish NightMonkey subpackages
+        run: |
+          set -euo pipefail
+          for dir in packages/js-compute-nightmonkey-*; do
+            (cd "$dir" && npm publish --provenance --access public)
+          done
+
       - name: npmjs publish
-        run: npm publish
+        run: npm publish --provenance
 
       - name: github package registry publish
         run: |

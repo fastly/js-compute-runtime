@@ -8,6 +8,7 @@ dist/
 /integration-tests/**/fixtures/**/*.js.map
 
 /runtime/fastly/build-*/
+/runtime/fastly/deps/
 
 node_modules/
 .DS_Store
@@ -16,6 +17,8 @@ node_modules/
 /fastly.debug.wasm
 /fastly.wasm
 /fastly-ics.wevalcache
+/fastly-nightmonkey.wasm
+/fastly-nightmonkey
 tests/wpt-harness/wpt-test-runner.js
 wpt-runtime.wasm
 docs-app/bin/main.wasm

@@ -18,6 +18,8 @@ export type ParsedInputs =
       debugIntermediateFilesDir: string | undefined;
       wasmEngine: string;
       wevalBin: string | undefined;
+      enableNightmonkey: boolean;
+      nightmonkeyBin: string | undefined;
       input: string;
       output: string;
       env: Record<string, string>;
@@ -42,6 +44,9 @@ export async function parseInputs(cliInputs: string[]): Promise<ParsedInputs> {
   let excludeSources = false;
   let debugIntermediateFilesDir = undefined;
   let wevalBin = undefined;
+  let debugBuild = false;
+  let enableNightmonkey = false;
+  let nightmonkeyBin: string | undefined = undefined;
   let cliInput;
 
   const envParser = new EnvParser();
@@ -98,6 +103,19 @@ export async function parseInputs(cliInputs: string[]): Promise<ParsedInputs> {
         disableAOT = true;
         break;
       }
+      case '--enable-nightmonkey': {
+        enableNightmonkey = true;
+        break;
+      }
+      case '--nightmonkey-bin': {
+        const value = cliInputs.shift();
+        if (value == null) {
+          console.error('Error: --nightmonkey-bin requires a value');
+          process.exit(1);
+        }
+        nightmonkeyBin = isAbsolute(value) ? value : join(process.cwd(), value);
+        break;
+      }
       case '--enable-aot':
       case '--enable-experimental-aot': {
         console.error(
@@ -118,7 +136,7 @@ export async function parseInputs(cliInputs: string[]): Promise<ParsedInputs> {
         break;
       }
       case '--debug-build': {
-        wasmEngine = join(__dirname, '../fastly.debug.wasm');
+        debugBuild = true;
         console.log('Building with the debug engine');
         break;
       }
@@ -217,6 +235,12 @@ export async function parseInputs(cliInputs: string[]): Promise<ParsedInputs> {
             wevalBin = join(process.cwd(), value);
           }
           break;
+        } else if (cliInput.startsWith('--nightmonkey-bin=')) {
+          const value = cliInput.replace(/--nightmonkey-bin=/, '');
+          nightmonkeyBin = isAbsolute(value)
+            ? value
+            : join(process.cwd(), value);
+          break;
         } else if (cliInput.startsWith('--aot-cache=')) {
           const value = cliInput.replace(/--aot-cache=/, '');
           if (isAbsolute(value)) {
@@ -258,13 +282,57 @@ export async function parseInputs(cliInputs: string[]): Promise<ParsedInputs> {
     }
   }
 
-  if (!customEngineSet && !disableAOT) {
-    wasmEngine = join(__dirname, '../fastly-weval.wasm');
+  if (enableNightmonkey && disableAOT) {
+    console.error(
+      'Error: --enable-nightmonkey cannot be combined with --disable-aot',
+    );
+    process.exit(1);
+  }
+
+  if (!customEngineSet) {
+    if (enableNightmonkey) {
+      // NightMonkey bakes in release-mode SpiderMonkey struct offsets, so
+      // there's no `fastly-nightmonkey.debug.wasm`. When --debug-build is
+      // combined with --enable-nightmonkey, fall back to the non-AOT
+      // debug engine so `--debug-build` still buys engine-level stack
+      // traces; the user can drop --enable-nightmonkey if they want to
+      // keep NightMonkey.
+      if (debugBuild) {
+        console.error(
+          'Warning: --debug-build is not supported with --enable-nightmonkey (NightMonkey requires a release-mode SpiderMonkey). Falling back to fastly.debug.wasm without NightMonkey.',
+        );
+        wasmEngine = join(__dirname, '../fastly.debug.wasm');
+        enableNightmonkey = false;
+      } else {
+        wasmEngine = join(__dirname, '../fastly-nightmonkey.wasm');
+      }
+    } else if (!disableAOT) {
+      // No debug variant of the weval engine is built; fall back to the
+      // non-weval debug engine, which still runs via wizer.
+      wasmEngine = join(
+        __dirname,
+        debugBuild ? '../fastly.debug.wasm' : '../fastly-weval.wasm',
+      );
+    } else if (debugBuild) {
+      wasmEngine = join(__dirname, '../fastly.debug.wasm');
+    }
   }
 
   if (wevalBin && disableAOT) {
     console.error(
       'Warning: --weval-bin has no effect with --disable-aot, as weval is only used for AOT compilation',
+    );
+  }
+
+  if (wevalBin && enableNightmonkey) {
+    console.error(
+      'Warning: --weval-bin has no effect with --enable-nightmonkey, which uses NightMonkey instead of weval',
+    );
+  }
+
+  if (nightmonkeyBin && !enableNightmonkey) {
+    console.error(
+      'Warning: --nightmonkey-bin has no effect without --enable-nightmonkey',
     );
   }
 
@@ -282,6 +350,8 @@ export async function parseInputs(cliInputs: string[]): Promise<ParsedInputs> {
     output,
     wasmEngine,
     wevalBin,
+    enableNightmonkey,
+    nightmonkeyBin,
     env: envParser.getEnv(),
   };
 }

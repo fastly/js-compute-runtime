@@ -1,0 +1,18 @@
+{
+  "name": "@fastly/js-compute-nightmonkey-win32-x64",
+  "version": "4.4.2",
+  "description": "NightMonkey AOT compiler binary for @fastly/js-compute (win32 x64). Installed automatically as an optionalDependency; do not depend on this package directly.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fastly/js-compute-runtime",
+    "directory": "packages/js-compute-nightmonkey-win32-x64"
+  },
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "files": [
+    "bin/nightmonkey.exe",
+    "README.md",
+    "LICENSE"
+  ]
+}

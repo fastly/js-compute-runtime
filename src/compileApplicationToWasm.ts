@@ -1,12 +1,13 @@
-import { dirname, sep, normalize } from 'node:path';
+import { dirname, join, sep, normalize } from 'node:path';
 import { tmpdir, freemem } from 'node:os';
 import {
   spawnSync,
   type SpawnSyncOptionsWithStringEncoding,
 } from 'node:child_process';
 import { mkdir, readFile, mkdtemp } from 'node:fs/promises';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 import { isDirectory, isFile } from './files.js';
 import { getWevalPath } from './getWevalPath.js';
@@ -47,6 +48,8 @@ export type CompileApplicationToWasmParams = {
   excludeSources: boolean;
   debugIntermediateFilesDir: string | undefined;
   wevalBin: string | undefined;
+  enableNightmonkey: boolean;
+  nightmonkeyBin: string | undefined;
   moduleMode: boolean;
   doBundle: boolean;
   env: Record<string, string>;
@@ -66,6 +69,8 @@ export async function compileApplicationToWasm(
     excludeSources,
     debugIntermediateFilesDir,
     wevalBin,
+    enableNightmonkey = false,
+    nightmonkeyBin,
     moduleMode = false,
     doBundle = false,
     env,
@@ -203,7 +208,6 @@ export async function compileApplicationToWasm(
     const spawnOpts = {
       stdio: [null, process.stdout, process.stderr],
       input: maybeWindowsPath(input),
-      shell: true,
       encoding: 'utf-8',
       env: {
         ...env,
@@ -216,22 +220,114 @@ export async function compileApplicationToWasm(
       },
     } satisfies SpawnSyncOptionsWithStringEncoding;
 
+    const resolveNightmonkeyBin = () => {
+      if (nightmonkeyBin) return nightmonkeyBin;
+
+      // Prefer the installed per-platform optional dependency, which is what
+      // production installs get. The package name is tied to node's own
+      // platform/arch strings, matching how npm's own `os` + `cpu` fields
+      // are evaluated.
+      const pkg = `@fastly/js-compute-nightmonkey-${process.platform}-${process.arch}`;
+      const binFile =
+        process.platform === 'win32' ? 'nightmonkey.exe' : 'nightmonkey';
+      const require = createRequire(import.meta.url);
+      try {
+        return require.resolve(`${pkg}/bin/${binFile}`);
+      } catch {
+        // Not installed. Fall through to the local dev path.
+      }
+
+      // Local development: `runtime/fastly/build-release-nightmonkey.sh` drops
+      // the binary at the repo root as `fastly-nightmonkey[.exe]`, matching
+      // the fastly-* naming of the other engine artifacts there.
+      const devName =
+        process.platform === 'win32'
+          ? 'fastly-nightmonkey.exe'
+          : 'fastly-nightmonkey';
+      const devPath = fileURLToPath(new URL(`../${devName}`, import.meta.url));
+      if (existsSync(devPath)) return devPath;
+
+      throw new Error(
+        `NightMonkey compiler not found. Expected the ${pkg} package to be installed (it ships as an optionalDependency of @fastly/js-compute), or ${devPath} to exist for local builds, or --nightmonkey-bin to point at a compatible binary. If you are on a platform without a published NightMonkey compiler (currently: linux x64/arm64, darwin arm64, win32 x64), build one from a matching StarlingMonkey tree and pass it via --nightmonkey-bin.`,
+      );
+    };
+
+    const runNightMonkey = (snapshotPath: string) => {
+      const bin = resolveNightmonkeyBin();
+      const extraFlags = (process.env.NIGHTMONKEY_FLAGS ?? '')
+        .split(/\s+/)
+        .filter(Boolean);
+      const nmProcess = spawnSync(
+        bin,
+        [
+          ...(enableStackTraces ? ['--keep-names'] : []),
+          ...extraFlags,
+          snapshotPath,
+          '-o',
+          output,
+        ],
+        {
+          stdio: [null, process.stdout, process.stderr],
+          encoding: 'utf-8',
+          env,
+        },
+      );
+      if (nmProcess.status !== 0) {
+        throw new Error(`NightMonkey compilation failure`);
+      }
+      process.exitCode = nmProcess.status;
+    };
+
+    const wizerArgs = (preopenDirs: string[], outputPath: string) => [
+      'wizer',
+      '-S',
+      'cli',
+      '-S',
+      'inherit-env',
+      '-W',
+      'bulk-memory',
+      '-W',
+      'unknown-imports-trap',
+      ...preopenDirs.flatMap((d) => [`--dir=${d}`]),
+      '-r',
+      '_start=wizer.resume',
+      '-o',
+      outputPath,
+      wasmEngine,
+    ];
+
+    const wevalArgs = (preopenDirs: string[], outputPath: string) => [
+      'weval',
+      '-v',
+      ...(aotCache ? ['--cache-ro', aotCache] : []),
+      ...preopenDirs.flatMap((d) => ['--dir', d]),
+      '-w',
+      '-i',
+      wasmEngine,
+      '-o',
+      outputPath,
+    ];
+
     try {
       if (!doBundle) {
-        if (!disableAOT) {
+        const preopens = [maybeWindowsPath(process.cwd())];
+        if (enableNightmonkey) {
+          const wasmtimePath = await wasmtime();
+          const snapshot = join(tmpDir, 'nightmonkey-snapshot.wasm');
+          const wizerProcess = spawnSync(
+            wasmtimePath,
+            wizerArgs(preopens, snapshot),
+            spawnOpts,
+          );
+          if (wizerProcess.status !== 0) {
+            throw new Error(`Wizer initialization failure`);
+          }
+          runNightMonkey(snapshot);
+        } else if (!disableAOT) {
           const wevalPath = wevalBin ?? (await getWevalPath());
-
           const wevalProcess = spawnSync(
-            `"${wevalPath}"`,
-            [
-              'weval',
-              '-v',
-              ...(aotCache ? [`--cache-ro ${aotCache}`] : []),
-              `--dir="${maybeWindowsPath(process.cwd())}"`,
-              '-w',
-              `-i "${wasmEngine}"`,
-              `-o "${output}"`,
-            ],
+            wevalPath,
+            wevalArgs(preopens, output),
             spawnOpts,
           );
           if (wevalProcess.status !== 0) {
@@ -241,18 +337,8 @@ export async function compileApplicationToWasm(
         } else {
           const wasmtimePath = await wasmtime();
           const wizerProcess = spawnSync(
-            `"${wasmtimePath}"`,
-            [
-              'wizer',
-              '-S cli',
-              '-S inherit-env',
-              '-W bulk-memory',
-              '-W unknown-imports-trap',
-              `--dir="${maybeWindowsPath(process.cwd())}"`,
-              '-r _start=wizer.resume',
-              `-o "${output}"`,
-              `"${wasmEngine}"`,
-            ],
+            wasmtimePath,
+            wizerArgs(preopens, output),
             spawnOpts,
           );
           if (wizerProcess.status !== 0) {
@@ -262,21 +348,24 @@ export async function compileApplicationToWasm(
         }
       } else {
         spawnOpts.input = `${maybeWindowsPath(input)}${moduleMode ? '' : ' --legacy-script'}`;
-        if (!disableAOT) {
+        const preopens = ['.', maybeWindowsPath(dirname(input))];
+        if (enableNightmonkey) {
+          const wasmtimePath = await wasmtime();
+          const snapshot = join(tmpDir, 'nightmonkey-snapshot.wasm');
+          const wizerProcess = spawnSync(
+            wasmtimePath,
+            wizerArgs(preopens, snapshot),
+            spawnOpts,
+          );
+          if (wizerProcess.status !== 0) {
+            throw new Error(`Wizer initialization failure`);
+          }
+          runNightMonkey(snapshot);
+        } else if (!disableAOT) {
           const wevalPath = wevalBin ?? (await getWevalPath());
-
           const wevalProcess = spawnSync(
-            `"${wevalPath}"`,
-            [
-              'weval',
-              '-v',
-              ...(aotCache ? [`--cache-ro ${aotCache}`] : []),
-              '--dir .',
-              `--dir ${maybeWindowsPath(dirname(input))}`,
-              '-w',
-              `-i "${wasmEngine}"`,
-              `-o "${output}"`,
-            ],
+            wevalPath,
+            wevalArgs(preopens, output),
             spawnOpts,
           );
           if (wevalProcess.status !== 0) {
@@ -286,19 +375,8 @@ export async function compileApplicationToWasm(
         } else {
           const wasmtimePath = await wasmtime();
           const wizerProcess = spawnSync(
-            `"${wasmtimePath}"`,
-            [
-              'wizer',
-              '-S inherit-env',
-              '-S cli',
-              '-W bulk-memory',
-              '-W unknown-imports-trap',
-              '--dir=.',
-              `--dir=${maybeWindowsPath(dirname(input))}`,
-              '-r _start=wizer.resume',
-              `-o "${output}"`,
-              `"${wasmEngine}"`,
-            ],
+            wasmtimePath,
+            wizerArgs(preopens, output),
             spawnOpts,
           );
           if (wizerProcess.status !== 0) {
