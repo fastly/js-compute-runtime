@@ -26,6 +26,8 @@ if (parsedInputs === 'version') {
     debugIntermediateFilesDir,
     wasmEngine,
     wevalBin,
+    enableNightmonkey,
+    nightmonkeyBin,
     input,
     output,
     env,
@@ -51,9 +53,11 @@ if (parsedInputs === 'version') {
     excludeSources,
     debugIntermediateFilesDir,
     wevalBin,
+    enableNightmonkey,
+    nightmonkeyBin,
     moduleMode,
     doBundle: bundle,
     env,
   });
-  await addSdkMetadataField(output, !disableAOT);
+  await addSdkMetadataField(output, !disableAOT || enableNightmonkey);
 }
