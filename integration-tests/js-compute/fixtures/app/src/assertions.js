@@ -110,7 +110,11 @@ export function assertThrows(func, errorClass, errorMessage) {
     }
 
     if (errorMessage) {
-      if (error.message !== errorMessage) {
+      const ok =
+        errorMessage instanceof RegExp
+          ? errorMessage.test(error.message)
+          : error.message === errorMessage;
+      if (!ok) {
         throw new Error(
           `Expected \`${func.toString()}\` to throw error message of \`${errorMessage}\` - Found \`${error.message}\``,
         );

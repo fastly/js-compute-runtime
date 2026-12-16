@@ -20,9 +20,12 @@ try {
   const fixture = fileURLToPath(
     new URL('./fixtures/sandbox-retirement.js', import.meta.url),
   );
+  const aot = process.argv.includes('--aot');
+  const nightmonkey = process.argv.includes('--nightmonkey');
   const flags = [
     ...(process.argv.includes('--debug-build') ? ['--debug-build'] : []),
-    ...(process.argv.includes('--aot') ? [] : ['--disable-aot']),
+    ...(nightmonkey ? ['--enable-nightmonkey'] : []),
+    ...(aot || nightmonkey ? [] : ['--disable-aot']),
   ];
   execFileSync(process.execPath, [cli, ...flags, fixture, wasm], {
     stdio: 'inherit',

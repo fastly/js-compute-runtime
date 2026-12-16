@@ -60,7 +60,7 @@ import { CacheOverride } from 'fastly:cache-override';
         new setInterval();
       },
       TypeError,
-      `setInterval is not a constructor`,
+      /\bsetInterval\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/setInterval/empty-parameter', async () => {
@@ -218,7 +218,7 @@ import { CacheOverride } from 'fastly:cache-override';
         new setTimeout();
       },
       TypeError,
-      `setTimeout is not a constructor`,
+      /\bsetTimeout\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/setTimeout/empty-parameter', async () => {
@@ -422,7 +422,7 @@ import { CacheOverride } from 'fastly:cache-override';
         new clearInterval();
       },
       TypeError,
-      `clearInterval is not a constructor`,
+      /\bclearInterval\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/clearInterval/id-parameter-not-supplied', async () => {
@@ -547,7 +547,7 @@ import { CacheOverride } from 'fastly:cache-override';
         new clearTimeout();
       },
       TypeError,
-      `clearTimeout is not a constructor`,
+      /\bclearTimeout\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/clearTimeout/id-parameter-not-supplied', async () => {

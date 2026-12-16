@@ -1,11 +1,11 @@
-import { dirname, sep, normalize } from 'node:path';
+import { dirname, join, sep, normalize } from 'node:path';
 import { tmpdir, freemem } from 'node:os';
 import {
   spawnSync,
   type SpawnSyncOptionsWithStringEncoding,
 } from 'node:child_process';
 import { mkdir, readFile, mkdtemp } from 'node:fs/promises';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { isDirectory, isFile } from './files.js';
@@ -16,6 +16,28 @@ import { precompileRegexesStep } from './compiler-steps/precompileRegexes.js';
 import { addStackMappingHelpersStep } from './compiler-steps/addStackMappingHelpers.js';
 import { addFastlyHelpersStep } from './compiler-steps/addFastlyHelpers.js';
 import { composeSourcemapsStep } from './compiler-steps/composeSourcemaps.js';
+
+function assertSpawnSucceeded(
+  result: ReturnType<typeof spawnSync>,
+  failureMessage: string,
+): void {
+  if (result.error) {
+    // The process never ran (for example: the binary is missing, or Windows
+    // refused to spawn a .bat/.cmd file without a shell).
+    //
+    // Preserve a non-zero exit code even if the error is wrapped/rethrown
+    // downstream as a generic compile error.
+    process.exitCode = 1;
+    throw new Error(`${failureMessage}: ${result.error.message}`, {
+      cause: result.error,
+    });
+  }
+  if (result.status !== 0) {
+    // Preserve the tool's underlying exit status for callers that wrap errors.
+    process.exitCode = result.status ?? 1;
+    throw new Error(failureMessage);
+  }
+}
 
 const maybeWindowsPath =
   process.platform === 'win32'
@@ -47,6 +69,8 @@ export type CompileApplicationToWasmParams = {
   excludeSources: boolean;
   debugIntermediateFilesDir: string | undefined;
   wevalBin: string | undefined;
+  enableNightmonkey: boolean;
+  nightmonkeyBin: string | undefined;
   moduleMode: boolean;
   doBundle: boolean;
   env: Record<string, string>;
@@ -66,6 +90,8 @@ export async function compileApplicationToWasm(
     excludeSources,
     debugIntermediateFilesDir,
     wevalBin,
+    enableNightmonkey = false,
+    nightmonkeyBin,
     moduleMode = false,
     doBundle = false,
     env,
@@ -203,7 +229,6 @@ export async function compileApplicationToWasm(
     const spawnOpts = {
       stdio: [null, process.stdout, process.stderr],
       input: maybeWindowsPath(input),
-      shell: true,
       encoding: 'utf-8',
       env: {
         ...env,
@@ -216,94 +241,161 @@ export async function compileApplicationToWasm(
       },
     } satisfies SpawnSyncOptionsWithStringEncoding;
 
+    const resolveNightmonkeyBin = () => {
+      if (nightmonkeyBin) return nightmonkeyBin;
+
+      const devName =
+        process.platform === 'win32'
+          ? 'fastly-nightmonkey.exe'
+          : 'fastly-nightmonkey';
+
+      // Local development path: build-release-nightmonkey.sh drops the binary
+      // at the repo root, matching the fastly-* naming of the other engine
+      // artifacts there. Checked before the installed path so an in-tree
+      // build takes precedence without needing install-nightmonkey:local.
+      const devPath = fileURLToPath(new URL(`../${devName}`, import.meta.url));
+      if (existsSync(devPath)) return devPath;
+
+      // Installed path: scripts/install-nightmonkey.js (postinstall) drops
+      // the downloaded binary here under its unprefixed name.
+      const installedName =
+        process.platform === 'win32' ? 'nightmonkey.exe' : 'nightmonkey';
+      const installedPath = fileURLToPath(
+        new URL(`../vendor/nightmonkey/bin/${installedName}`, import.meta.url),
+      );
+      if (existsSync(installedPath)) return installedPath;
+
+      throw new Error(
+        `NightMonkey compiler not found. Expected one of: a binary at ${installedPath} (dropped there by the postinstall script; re-run \`npm install\` or set NIGHTMONKEY_BIN_SRC to a local binary and re-run \`npm run install-nightmonkey:local\`), a binary at ${devPath} (produced by runtime/fastly/build-release-nightmonkey.sh for in-tree development), or --nightmonkey-bin pointing at a compatible binary. If your platform has no published binary (supported: linux x64/arm64, darwin arm64, win32 x64), build one from a matching StarlingMonkey tree and pass it via --nightmonkey-bin.`,
+      );
+    };
+
+    const runNightMonkey = (snapshotPath: string) => {
+      const bin = resolveNightmonkeyBin();
+      const extraFlags = (process.env.NIGHTMONKEY_FLAGS ?? '')
+        .split(/\s+/)
+        .filter(Boolean);
+      const nmProcess = spawnSync(
+        bin,
+        [
+          ...(enableStackTraces ? ['--keep-names'] : []),
+          ...extraFlags,
+          snapshotPath,
+          '-o',
+          output,
+        ],
+        {
+          stdio: [null, process.stdout, process.stderr],
+          encoding: 'utf-8',
+          // Same environment as the other Rust tools (wasmtime, weval), for
+          // consistency. RUST_MIN_STACK has no effect on NightMonkey itself:
+          // it sizes its own worker threads explicitly. Not the rest of
+          // spawnOpts: its `input` is the application source, which is meant
+          // for the wizer step.
+          env: {
+            ...spawnOpts.env,
+            ...(process.env.NIGHTMONKEY_TRACE_SID != null && {
+              NIGHTMONKEY_TRACE_SID: process.env.NIGHTMONKEY_TRACE_SID,
+            }),
+          },
+        },
+      );
+      assertSpawnSucceeded(nmProcess, `NightMonkey compilation failure`);
+      process.exitCode = nmProcess.status;
+    };
+
+    const wizerArgs = (preopenDirs: string[], outputPath: string) => [
+      'wizer',
+      '-S',
+      'cli',
+      '-S',
+      'inherit-env',
+      '-W',
+      'bulk-memory',
+      '-W',
+      'unknown-imports-trap',
+      ...preopenDirs.flatMap((d) => [`--dir=${d}`]),
+      '-r',
+      '_start=wizer.resume',
+      '-o',
+      outputPath,
+      wasmEngine,
+    ];
+
+    const wevalArgs = (preopenDirs: string[], outputPath: string) => [
+      'weval',
+      '-v',
+      ...(aotCache ? ['--cache-ro', aotCache] : []),
+      ...preopenDirs.flatMap((d) => ['--dir', d]),
+      '-w',
+      '-i',
+      wasmEngine,
+      '-o',
+      outputPath,
+    ];
+
     try {
       if (!doBundle) {
-        if (!disableAOT) {
-          const wevalPath = wevalBin ?? (await getWevalPath());
-
-          const wevalProcess = spawnSync(
-            `"${wevalPath}"`,
-            [
-              'weval',
-              '-v',
-              ...(aotCache ? [`--cache-ro ${aotCache}`] : []),
-              `--dir="${maybeWindowsPath(process.cwd())}"`,
-              '-w',
-              `-i "${wasmEngine}"`,
-              `-o "${output}"`,
-            ],
+        const preopens = [maybeWindowsPath(process.cwd())];
+        if (enableNightmonkey) {
+          const wasmtimePath = await wasmtime();
+          const snapshot = join(tmpDir, 'nightmonkey-snapshot.wasm');
+          const wizerProcess = spawnSync(
+            wasmtimePath,
+            wizerArgs(preopens, snapshot),
             spawnOpts,
           );
-          if (wevalProcess.status !== 0) {
-            throw new Error(`Weval initialization failure`);
-          }
+          assertSpawnSucceeded(wizerProcess, `Wizer initialization failure`);
+          runNightMonkey(snapshot);
+        } else if (!disableAOT) {
+          const wevalPath = wevalBin ?? (await getWevalPath());
+          const wevalProcess = spawnSync(
+            wevalPath,
+            wevalArgs(preopens, output),
+            spawnOpts,
+          );
+          assertSpawnSucceeded(wevalProcess, `Weval initialization failure`);
           process.exitCode = wevalProcess.status;
         } else {
           const wasmtimePath = await wasmtime();
           const wizerProcess = spawnSync(
-            `"${wasmtimePath}"`,
-            [
-              'wizer',
-              '-S cli',
-              '-S inherit-env',
-              '-W bulk-memory',
-              '-W unknown-imports-trap',
-              `--dir="${maybeWindowsPath(process.cwd())}"`,
-              '-r _start=wizer.resume',
-              `-o "${output}"`,
-              `"${wasmEngine}"`,
-            ],
+            wasmtimePath,
+            wizerArgs(preopens, output),
             spawnOpts,
           );
-          if (wizerProcess.status !== 0) {
-            throw new Error(`Wizer initialization failure`);
-          }
+          assertSpawnSucceeded(wizerProcess, `Wizer initialization failure`);
           process.exitCode = wizerProcess.status;
         }
       } else {
         spawnOpts.input = `${maybeWindowsPath(input)}${moduleMode ? '' : ' --legacy-script'}`;
-        if (!disableAOT) {
-          const wevalPath = wevalBin ?? (await getWevalPath());
-
-          const wevalProcess = spawnSync(
-            `"${wevalPath}"`,
-            [
-              'weval',
-              '-v',
-              ...(aotCache ? [`--cache-ro ${aotCache}`] : []),
-              '--dir .',
-              `--dir ${maybeWindowsPath(dirname(input))}`,
-              '-w',
-              `-i "${wasmEngine}"`,
-              `-o "${output}"`,
-            ],
+        const preopens = ['.', maybeWindowsPath(dirname(input))];
+        if (enableNightmonkey) {
+          const wasmtimePath = await wasmtime();
+          const snapshot = join(tmpDir, 'nightmonkey-snapshot.wasm');
+          const wizerProcess = spawnSync(
+            wasmtimePath,
+            wizerArgs(preopens, snapshot),
             spawnOpts,
           );
-          if (wevalProcess.status !== 0) {
-            throw new Error(`Weval initialization failure`);
-          }
+          assertSpawnSucceeded(wizerProcess, `Wizer initialization failure`);
+          runNightMonkey(snapshot);
+        } else if (!disableAOT) {
+          const wevalPath = wevalBin ?? (await getWevalPath());
+          const wevalProcess = spawnSync(
+            wevalPath,
+            wevalArgs(preopens, output),
+            spawnOpts,
+          );
+          assertSpawnSucceeded(wevalProcess, `Weval initialization failure`);
           process.exitCode = wevalProcess.status;
         } else {
           const wasmtimePath = await wasmtime();
           const wizerProcess = spawnSync(
-            `"${wasmtimePath}"`,
-            [
-              'wizer',
-              '-S inherit-env',
-              '-S cli',
-              '-W bulk-memory',
-              '-W unknown-imports-trap',
-              '--dir=.',
-              `--dir=${maybeWindowsPath(dirname(input))}`,
-              '-r _start=wizer.resume',
-              `-o "${output}"`,
-              `"${wasmEngine}"`,
-            ],
+            wasmtimePath,
+            wizerArgs(preopens, output),
             spawnOpts,
           );
-          if (wizerProcess.status !== 0) {
-            throw new Error(`Wizer initialization failure`);
-          }
+          assertSpawnSucceeded(wizerProcess, `Wizer initialization failure`);
           process.exitCode = wizerProcess.status;
         }
       }

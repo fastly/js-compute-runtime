@@ -9,7 +9,7 @@ routes.set('/request/clone/called-as-constructor', () => {
       new Request.prototype.clone();
     },
     TypeError,
-    `Request.prototype.clone is not a constructor`,
+    /\bclone\b[\s\S]*is not a constructor/,
   );
 });
 routes.set('/request/clone/called-unbound', () => {

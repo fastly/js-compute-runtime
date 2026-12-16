@@ -29,6 +29,13 @@ OPTIONS:
                                                             with full error stack support
     --enable-http-cache                                     Enable the HTTP cache hook API
     --disable-aot                                           Disable AOT compilation
+    --enable-nightmonkey                  [experimental] Use NightMonkey instead of weval for AOT
+                                                           compilation. Requires a NightMonkey-enabled
+                                                           engine (fastly-nightmonkey.wasm) and the
+                                                           matching nightmonkey compiler binary. Cannot
+                                                           be combined with --disable-aot.
+    --nightmonkey-bin <nightmonkey-bin>                     Path to the NightMonkey compiler binary
+                                                           (only used with --enable-nightmonkey)
     --enable-experimental-high-resolution-time-methods      Enable experimental fastly.now() method
     --enable-stack-traces                                   Enable stack traces
     --exclude-sources                                       Don't include sources in stack traces

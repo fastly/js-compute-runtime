@@ -10,6 +10,10 @@
 #include <chrono>
 #include <wasi/libc-environ.h>
 
+#ifdef ENABLE_JS_NIGHTMONKEY
+#include "runtime/NightRegistration.h"
+#endif
+
 using fastly::fetch_event::FetchEvent;
 using std::chrono::duration_cast;
 using std::chrono::microseconds;
@@ -154,6 +158,17 @@ RequestOutcome handle_incoming(host_api::Request req) {
 int main(int argc, const char *argv[]) {
   using fastly::fastly::Fastly;
   using fastly::runtime::ENGINE;
+
+#ifdef ENABLE_JS_NIGHTMONKEY
+  // NightActivate must run post-wizer: during wizer, gNightRegistration.compiled
+  // is false (nightmonkey's AOT pass runs after wizer), so the activate call in
+  // exports_wasi_cli_run_run no-ops. Without activation, compiled bodies run
+  // against an empty atom table and crash in AtomIdChecked.
+  if (js::night::gNightRegistration.compiled && !JS::NightActivate(ENGINE->cx())) {
+    fprintf(stderr, "NightActivate failed\n");
+    return -1;
+  }
+#endif
 
   if (!fastly::state::Manager::snapshot_all_request_states(builtins_with_request_state,
                                                            ENGINE->cx())) {
