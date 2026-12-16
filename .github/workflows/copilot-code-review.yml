@@ -1,0 +1,18 @@
+# The runner for Copilot code review. Copilot reads the runs-on value of the
+# copilot-setup-steps job. The steps run before the review.
+# https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-runners
+name: Copilot code review runner
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
