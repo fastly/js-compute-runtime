@@ -29,6 +29,21 @@
       "x86_64-linux.tar.xz": "e75a4933253fbc7b027c670b699490f163e3c86784f1db66581ae80fc0eb652c",
       "x86_64-macos.tar.xz": "57b4cf9de7f2f250ca6f5d14e0f1d063e19766add3842b7c888260a746e9ca51",
       "x86_64-windows.zip": "3d8b9dcfadbd7317a65b981d8a197f5dfd2373cbd5c7f6c86bd5287ce90c719b"
+    },
+    "binarySha256": {
+      "aarch64-linux.tar.xz": "8d19eb290eda0c48a8f25e4c99f9cd15f6926919d5cf196ffb59a0a585022e52",
+      "aarch64-macos.tar.xz": "bf35aadc88fea1673f79c1b9ccd944541e6ce6f3756b18d682945ef42f385c9e",
+      "x86_64-linux.tar.xz": "d102c9652ac6d88d70c98da980a12eb3e0fef5d014e8bf1c6fb49252d72d3e41",
+      "x86_64-macos.tar.xz": "861acc3451b4f9d7bb311447aed0b4c5c388af5774841f8051317e7b0dda19cd",
+      "x86_64-windows.zip": "480d8e67302c859456aec6f395bc67bc5eb12f166d434c923c65a753f3bd12ab"
+    }
+  },
+  "nightmonkey": {
+    "sha256": {
+      "aarch64-linux": "",
+      "aarch64-macos": "",
+      "x86_64-linux": "",
+      "x86_64-windows.exe": ""
     }
   },
   "bin": {
@@ -41,9 +56,11 @@
     "fastly.debug.wasm",
     "fastly-weval.wasm",
     "fastly-ics.wevalcache",
+    "fastly-nightmonkey.wasm",
     "dist",
     "rsrc",
     "scripts/install-wasmtime.js",
+    "scripts/install-nightmonkey.js",
     "package.json",
     "README.md",
     "CHANGELOG.md"
@@ -55,8 +72,9 @@
     "test:wpt": "tests/wpt-harness/build-wpt-runtime.sh && node ./tests/wpt-harness/run-wpt.mjs -vv",
     "test:wpt:debug": "tests/wpt-harness/build-wpt-runtime.sh --debug-build && node ./tests/wpt-harness/run-wpt.mjs -vv",
     "test:types": "tsd",
-    "postinstall": "node scripts/install-wasmtime.js",
-    "clean": "rm -rf dist/ starling.wasm fastly.wasm fastly.debug.wasm fastly-weval.wasm fastly-ics.wevalcache fastly-js-compute-*.tgz vendor/wasmtime/bin runtime/fastly/build-debug runtime/fastly/build-release runtime/fastly/build-release-weval",
+    "postinstall": "node scripts/install-wasmtime.js && node scripts/install-nightmonkey.js",
+    "install-nightmonkey:local": "node scripts/install-nightmonkey.js --local",
+    "clean": "rm -rf dist/ starling.wasm fastly.wasm fastly.debug.wasm fastly-weval.wasm fastly-ics.wevalcache fastly-js-compute-*.tgz vendor/wasmtime/bin vendor/nightmonkey runtime/fastly/build-debug runtime/fastly/build-release runtime/fastly/build-release-weval runtime/fastly/build-release-nightmonkey",
     "build": "npm run clean && npm run build:cli && npm run build:debug && npm run build:release && npm run build:weval",
     "build:cli": "tsc",
     "build:release": "./runtime/fastly/build-release.sh",

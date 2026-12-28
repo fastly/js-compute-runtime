@@ -18,6 +18,8 @@ const strictOptionsMap = {
   debugBuild: '--debug-build',
   engineWasm: '--engine-wasm',
   wevalBin: '--weval-bin',
+  enableNightmonkey: '--enable-nightmonkey',
+  nightmonkeyBin: '--nightmonkey-bin',
 };
 
 export async function readConfigFileAndCliArguments(cliArgs: string[]) {

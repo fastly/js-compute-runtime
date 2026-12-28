@@ -125,7 +125,7 @@ routes.set('/crypto.subtle', async () => {
         new crypto.subtle.importKey();
       },
       TypeError,
-      'crypto.subtle.importKey is not a constructor',
+      /\bimportKey\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/crypto.subtle.importKey/called-with-wrong-this', async () => {
@@ -1190,7 +1190,7 @@ routes.set('/crypto.subtle', async () => {
         new crypto.subtle.digest();
       },
       TypeError,
-      'crypto.subtle.digest is not a constructor',
+      /\bdigest\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/crypto.subtle.digest/called-with-wrong-this', async () => {
@@ -1341,7 +1341,7 @@ routes.set('/crypto.subtle', async () => {
         new crypto.subtle.sign();
       },
       TypeError,
-      'crypto.subtle.sign is not a constructor',
+      /\bsign\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/crypto.subtle.sign/called-with-wrong-this', async () => {
@@ -1574,7 +1574,7 @@ routes.set('/crypto.subtle', async () => {
         new crypto.subtle.verify();
       },
       TypeError,
-      'crypto.subtle.verify is not a constructor',
+      /\bverify\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/crypto.subtle.verify/called-with-wrong-this', async () => {
@@ -2012,7 +2012,7 @@ routes.set('/crypto.subtle', async () => {
           new crypto.subtle.deriveBits();
         },
         TypeError,
-        'crypto.subtle.deriveBits is not a constructor',
+        /\bderiveBits\b[\s\S]*is not a constructor/,
       );
     });
     routes.set('/crypto.subtle.deriveBits/called-with-wrong-this', async () => {
@@ -2176,7 +2176,7 @@ routes.set('/crypto.subtle', async () => {
             new crypto.subtle[method]();
           },
           TypeError,
-          `crypto.subtle[method] is not a constructor`,
+          new RegExp(`\\b${method}\\b[\\s\\S]*is not a constructor`),
         );
       });
       routes.set(

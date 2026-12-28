@@ -4,46 +4,42 @@ import { prepareEnvironment } from '@jakechampion/cli-testing-library';
 import { chmodSync } from 'node:fs';
 
 const cli = await getBinPath({ name: 'js-compute' });
-const isWindows = process.platform === 'win32';
 
-test('should use --weval-bin when set and AOT is enabled', async function (t) {
-  const { execute, cleanup, writeFile, exists, path } =
-    await prepareEnvironment();
-  t.teardown(async function () {
-    await cleanup();
-  });
+// The fake weval binary is a shell script. Windows has no equivalent that
+// Node can spawn without a shell (it refuses .bat/.cmd files, see
+// CVE-2024-27980), so this only runs on Unix-like platforms.
+const testUnix = process.platform === 'win32' ? test.skip : test;
 
-  await writeFile('./index.js', `addEventListener('fetch', function(){})`);
-  await writeFile('./dummy.wasm', '');
+testUnix(
+  'should use --weval-bin when set and AOT is enabled',
+  async function (t) {
+    const { execute, cleanup, writeFile, exists, path } =
+      await prepareEnvironment();
+    t.teardown(async function () {
+      await cleanup();
+    });
 
-  const markerPath = `${path}/weval-bin-invoked`;
-  const wrapperFileName = isWindows ? 'weval-wrapper.bat' : 'weval-wrapper.sh';
-  const wrapperPath = `${path}/${wrapperFileName}`;
+    await writeFile('./index.js', `addEventListener('fetch', function(){})`);
+    await writeFile('./dummy.wasm', '');
 
-  if (isWindows) {
+    const markerPath = `${path}/weval-bin-invoked`;
+    const wrapperPath = `${path}/weval-wrapper.sh`;
+
     await writeFile(
-      `./${wrapperFileName}`,
-      `@echo off
-echo invoked > "${markerPath}"
-exit /b 1
-`,
-    );
-  } else {
-    await writeFile(
-      `./${wrapperFileName}`,
+      './weval-wrapper.sh',
       `#!/bin/sh
 echo "invoked" > "${markerPath}"
 exit 1
 `,
     );
     chmodSync(wrapperPath, 0o755);
-  }
 
-  const { code } = await execute(
-    process.execPath,
-    `${cli} ${path}/index.js ${path}/out.wasm --enable-aot --engine-wasm=${path}/dummy.wasm --weval-bin=${wrapperPath}`,
-  );
+    const { code } = await execute(
+      process.execPath,
+      `${cli} ${path}/index.js ${path}/out.wasm --enable-aot --engine-wasm=${path}/dummy.wasm --weval-bin=${wrapperPath}`,
+    );
 
-  t.is(await exists('./weval-bin-invoked'), true);
-  t.is(code, 1);
-});
+    t.is(await exists('./weval-bin-invoked'), true);
+    t.is(code, 1);
+  },
+);

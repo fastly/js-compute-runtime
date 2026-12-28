@@ -197,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        profile: [release, weval]
+        profile: [release, weval, nightmonkey]
     steps:
     - uses: actions/checkout@v4
       with:
@@ -225,11 +225,27 @@ jobs:
     - name: Build
       if: matrix.profile == 'weval'
       run: npm run build:weval
+    - name: Build
+      if: matrix.profile == 'nightmonkey'
+      run: ./runtime/fastly/build-release-nightmonkey.sh
     - uses: actions/upload-artifact@v4
+      if: matrix.profile != 'nightmonkey'
       with:
         if-no-files-found: error
         name: fastly-${{ matrix.profile }}
         path: fastly${{ matrix.profile == 'debug' && '.debug.wasm' || (matrix.profile == 'weval' && '-weval.wasm' || '.wasm') }}
+    # The nightmonkey artifact bundles the engine wasm and the linux-x64 host
+    # compiler binary. sdktest's checkout-rooted working directory matches
+    # where build-release-nightmonkey.sh drops them, and matches the resolver's
+    # dev-path check, so unpacking at repo root is enough to wire everything up.
+    - uses: actions/upload-artifact@v4
+      if: matrix.profile == 'nightmonkey'
+      with:
+        if-no-files-found: error
+        name: fastly-nightmonkey
+        path: |
+          fastly-nightmonkey.wasm
+          fastly-nightmonkey
     - uses: actions/upload-artifact@v4
       if: matrix.profile == 'weval'
       with:
@@ -358,7 +374,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [viceroy, compute]
-        profile: [release, weval]
+        profile: [release, weval, nightmonkey]
         features: [none, http-cache]
         exclude:
           - platform: viceroy
@@ -398,6 +414,9 @@ jobs:
       uses: actions/download-artifact@v4
       with:
         name: fastly-${{ matrix.profile }}
+    - name: Mark NightMonkey compiler executable
+      if: matrix.profile == 'nightmonkey'
+      run: chmod +x fastly-nightmonkey
     - name: Download Engine (AOT weval cache)
       uses: actions/download-artifact@v4
       if: matrix.profile == 'weval'
@@ -411,24 +430,24 @@ jobs:
       run: npm run build:cli
 
     - name: Run Tests
-      run: SUFFIX_STRING=${{matrix.profile}}-${{ github.run_id }}-${{ github.run_attempt }} node integration-tests/js-compute/test.js --ci ${{ matrix.platform == 'viceroy' && ' --local' || '' }}${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.features == 'http-cache' && ' --http-cache' || '' }}
+      run: SUFFIX_STRING=${{matrix.profile}}-${{ github.run_id }}-${{ github.run_attempt }} node integration-tests/js-compute/test.js --ci ${{ matrix.platform == 'viceroy' && ' --local' || '' }}${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.profile == 'nightmonkey' && ' --nightmonkey' || '' }}${{ matrix.features == 'http-cache' && ' --http-cache' || '' }}
       env:
         FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
 
     - name: Run Module Mode Tests
-      run: SUFFIX_STRING=${{matrix.profile}}-${{ github.run_id }}-${{ github.run_attempt }} node integration-tests/js-compute/test.js --ci --fixture=module-mode${{ matrix.platform == 'viceroy' && ' --local' || '' }}${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.features == 'http-cache' && ' --http-cache' || '' }}
+      run: SUFFIX_STRING=${{matrix.profile}}-${{ github.run_id }}-${{ github.run_attempt }} node integration-tests/js-compute/test.js --ci --fixture=module-mode${{ matrix.platform == 'viceroy' && ' --local' || '' }}${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.profile == 'nightmonkey' && ' --nightmonkey' || '' }}${{ matrix.features == 'http-cache' && ' --http-cache' || '' }}
       env:
         FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
 
     - name: Run Reusable Sandbox Tests
       if: matrix.platform == 'viceroy'
-      run: SUFFIX_STRING=${{matrix.profile}}-${{ github.run_id }}-${{ github.run_attempt }} node integration-tests/js-compute/test.js --ci --serial --fixture=reusable-sandboxes --local${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.features == 'http-cache' && ' --http-cache' || '' }}
+      run: SUFFIX_STRING=${{matrix.profile}}-${{ github.run_id }}-${{ github.run_attempt }} node integration-tests/js-compute/test.js --ci --serial --fixture=reusable-sandboxes --local${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.profile == 'nightmonkey' && ' --nightmonkey' || '' }}${{ matrix.features == 'http-cache' && ' --http-cache' || '' }}
       env:
         FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
 
     - name: Test Sandbox Retirement
       if: matrix.platform == 'viceroy'
-      run: node integration-tests/js-compute/sandbox-retirement.test.js${{ matrix.profile == 'weval' && ' --aot' || '' }}
+      run: node integration-tests/js-compute/sandbox-retirement.test.js${{ matrix.profile == 'weval' && ' --aot' || '' }}${{ matrix.profile == 'nightmonkey' && ' --nightmonkey' || '' }}
 
   sdktest-debug:
     concurrency:

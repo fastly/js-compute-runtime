@@ -10,7 +10,7 @@ import { routes } from './routes.js';
         new Request.prototype.setCacheKey('1', '1');
       },
       TypeError,
-      `Request.prototype.setCacheKey is not a constructor`,
+      /\bsetCacheKey\b[\s\S]*is not a constructor/,
     );
   });
   routes.set('/request/setCacheKey/called-unbound', () => {

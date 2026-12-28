@@ -61,6 +61,7 @@ const serial = args.includes('--serial');
 const fixtureArg = args.find((arg) => arg.startsWith('--fixture='));
 const httpCache = args.includes('--http-cache');
 const aot = args.includes('--aot');
+const nightmonkey = args.includes('--nightmonkey');
 const debugBuild = args.includes('--debug-build');
 const debugLog = args.includes('--debug-log');
 const skipSetup = args.includes('--skip-setup');
@@ -99,7 +100,7 @@ if (fixtureArg !== undefined) {
 }
 
 // Service names are carefully unique to support parallel runs
-const serviceName = `${GLOBAL_PREFIX}app-${branchName}${aot ? '--aot' : ''}${httpCache ? '--http' : ''}${process.env.SUFFIX_STRING ? '--' + process.env.SUFFIX_STRING : ''}`;
+const serviceName = `${GLOBAL_PREFIX}app-${branchName}${aot ? '--aot' : ''}${nightmonkey ? '--nm' : ''}${httpCache ? '--http' : ''}${process.env.SUFFIX_STRING ? '--' + process.env.SUFFIX_STRING : ''}`;
 let domain, serviceId;
 const fixturePath = join(__dirname, 'fixtures', fixture);
 let localServer;
@@ -130,9 +131,14 @@ const config = TOML.parse(
   ),
 );
 config.name = serviceName;
-if (!aot) {
+if (!aot && !nightmonkey) {
   const buildArgs = config.scripts.build.split(' ');
   buildArgs.splice(-1, null, '--disable-aot');
+  config.scripts.build = buildArgs.join(' ');
+}
+if (nightmonkey) {
+  const buildArgs = config.scripts.build.split(' ');
+  buildArgs.splice(-1, null, '--enable-nightmonkey');
   config.scripts.build = buildArgs.join(' ');
 }
 if (debugBuild) {

@@ -50,6 +50,14 @@ async function downloadFile(url, dest) {
   await pipeline(Readable.fromWeb(response.body), fileStream);
 }
 
+async function sha256Of(path) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
+
 async function extractTarXz(archivePath, destDir) {
   await pipeline(
     Readable.fromWeb(
@@ -90,21 +98,33 @@ export async function installWasmtime({
   const { archive, binary } = getPlatformInfo(platform, arch);
   const binaryPath = join(destination, binary);
 
-  if (existsSync(binaryPath)) {
-    if (platform !== 'win32') {
-      await chmod(binaryPath, 0o755);
-    }
-    return;
-  }
-
   const { wasmtime } = JSON.parse(
     await readFile(join(__dirname, '..', 'package.json'), 'utf8'),
   );
   const version = `v${wasmtime.version}`;
+  // `sha256` covers the release archive, `binarySha256` the binary inside it.
   const expectedHash = wasmtime.sha256[archive];
-  if (!expectedHash) {
+  const expectedBinaryHash = wasmtime.binarySha256?.[archive];
+  if (!expectedHash || !expectedBinaryHash) {
     throw new Error(`No Wasmtime checksum configured for ${archive}`);
   }
+
+  if (existsSync(binaryPath)) {
+    if ((await sha256Of(binaryPath)) === expectedBinaryHash) {
+      if (platform !== 'win32') {
+        await chmod(binaryPath, 0o755);
+      }
+      return;
+    }
+    // Partial, modified, or from a different Wasmtime version. Remove it
+    // before downloading, so a failed download cannot leave an unverified
+    // binary in place for the CLI to pick up.
+    console.log(
+      `Existing wasmtime binary does not match the recorded checksum; reinstalling.`,
+    );
+    await rm(binaryPath, { force: true });
+  }
+
   const file = `wasmtime-${version}-${archive}`;
   const url = `https://github.com/bytecodealliance/wasmtime/releases/download/${version}/${file}`;
 
@@ -115,11 +135,7 @@ export async function installWasmtime({
   try {
     const archivePath = join(tempDir, file);
     await downloadFile(url, archivePath);
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(archivePath)) {
-      hash.update(chunk);
-    }
-    if (hash.digest('hex') !== expectedHash) {
+    if ((await sha256Of(archivePath)) !== expectedHash) {
       throw new Error(`SHA-256 checksum mismatch for ${file}`);
     }
 
@@ -133,6 +149,9 @@ export async function installWasmtime({
     const extractedBinary = join(tempDir, binary);
     if (platform !== 'win32') {
       await chmod(extractedBinary, 0o755);
+    }
+    if ((await sha256Of(extractedBinary)) !== expectedBinaryHash) {
+      throw new Error(`SHA-256 checksum mismatch for ${binary} in ${file}`);
     }
     await rename(extractedBinary, binaryPath);
 
